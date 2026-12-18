@@ -1,0 +1,430 @@
+/* Telegram ViTranslator - Non-destructive overlay & replacement styles */
+
+.tgvi-host.tgvi-mode-replace {
+  font-size: 0 !important;
+  line-height: 0 !important;
+  white-space: normal !important;
+}
+
+.tgvi-host.tgvi-mode-replace > :not(.MessageMeta):not(.Reactions):not(.FactCheck):not(.time):not(.replies):not(.clearfix):not(.document-container):not(.document-wrapper):not(.audio):not(.poll):not(.tgvi-root) {
+  display: none !important;
+}
+
+.tgvi-host.tgvi-mode-replace > .MessageMeta,
+.tgvi-host.tgvi-mode-replace > .time {
+  font-size: 0.75rem !important;
+  line-height: 1.35 !important;
+}
+
+.tgvi-host.tgvi-mode-replace > .Reactions,
+.tgvi-host.tgvi-mode-replace > .FactCheck,
+.tgvi-host.tgvi-mode-replace > .replies,
+.tgvi-host.tgvi-mode-replace > .document-container,
+.tgvi-host.tgvi-mode-replace > .document-wrapper,
+.tgvi-host.tgvi-mode-replace > .audio,
+.tgvi-host.tgvi-mode-replace > .poll {
+  font-size: var(--message-text-size, var(--messages-text-size, 1rem)) !important;
+  line-height: 1.35 !important;
+}
+
+.tgvi-hidden-orig {
+  display: none !important;
+}
+
+.tgvi-root {
+  display: inline;
+  font-size: var(--message-text-size, var(--messages-text-size, 1rem)) !important;
+  line-height: 1.35 !important;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  color: inherit;
+  unicode-bidi: plaintext;
+}
+
+.tgvi-root.tgvi-is-bilingual {
+  display: block;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(128, 128, 128, 0.35);
+}
+
+.tgvi-root.tgvi-showing-orig {
+  display: inline-block;
+  margin-inline-start: 6px;
+  vertical-align: baseline;
+}
+
+.tgvi-root.tgvi-showing-orig .tgvi-text {
+  display: none !important;
+}
+
+.tgvi-text {
+  display: inline;
+  white-space: pre-wrap;
+}
+
+.tgvi-link {
+  color: var(--color-links, #3390ec) !important;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.tgvi-link:hover {
+  text-decoration: underline;
+}
+
+.tgvi-code {
+  font-family: var(--font-family-monospace, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.16);
+  white-space: pre-wrap;
+}
+
+.tgvi-pre {
+  font-family: var(--font-family-monospace, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 0.85em;
+  margin: 4px 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(128, 128, 128, 0.16);
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+
+.tgvi-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  margin-inline-start: 5px;
+  vertical-align: baseline;
+  user-select: none;
+}
+
+.tgvi-pill-btn {
+  appearance: none;
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  background: transparent;
+  color: inherit;
+  opacity: 0.45;
+  font-family: inherit;
+  font-size: 10px !important;
+  font-weight: 600;
+  line-height: 1.15 !important;
+  padding: 1px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.tgvi-pill-btn:hover {
+  opacity: 1;
+  background: rgba(51, 144, 236, 0.18);
+  border-color: rgba(51, 144, 236, 0.5);
+}
+
+.tgvi-pill-btn.is-orig {
+  background: rgba(51, 144, 236, 0.14);
+  border-color: rgba(51, 144, 236, 0.42);
+  opacity: 0.85;
+}
+
+.tgvi-pill-btn.tgvi-micro-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  max-width: 0;
+  padding: 0;
+  margin: 0;
+  border-width: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: opacity 0.14s ease, max-width 0.14s ease, padding 0.14s ease, margin 0.14s ease;
+}
+
+.Message:hover .tgvi-micro-btn,
+.bubble:hover .tgvi-micro-btn,
+.tgvi-root:hover .tgvi-micro-btn {
+  opacity: 0.82;
+  max-width: 24px;
+  padding: 1px 4px;
+  margin-inline-start: 3px;
+  border-width: 1px;
+  pointer-events: auto;
+}
+
+.tgvi-micro-btn:hover {
+  opacity: 1 !important;
+}
+
+.tgvi-pending-dot {
+  display: inline-block;
+  margin-inline-start: 5px;
+  font-size: 11px !important;
+  line-height: 1 !important;
+  opacity: 0.65;
+  vertical-align: middle;
+  animation: tgvi-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes tgvi-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.9; }
+}
+
+/* Bot inline buttons & reply keyboard */
+.tgvi-btn-orig-hidden {
+  display: none !important;
+}
+
+.tgvi-btn-host-replaced {
+  font-size: 0 !important;
+}
+
+.tgvi-btn-vi {
+  pointer-events: none;
+  font-size: 0.875rem !important;
+  line-height: 1.25 !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Bot command menu subtitle */
+.tgvi-cmd-orig-hidden {
+  display: none !important;
+}
+
+.tgvi-cmd-vi {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+
+/* Minimalist Single-Line Floating Dock */
+#tgvi-floating-bar {
+  position: fixed;
+  top: 66px;
+  right: 16px;
+  z-index: 2147483640;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: 4px;
+  height: 34px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: rgba(24, 32, 44, 0.88);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(12px);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 11.5px;
+  user-select: none;
+  box-sizing: border-box;
+}
+
+#tgvi-floating-bar.is-collapsed {
+  padding: 3px 8px;
+}
+
+#tgvi-floating-bar.is-collapsed .tgvi-bar-item {
+  display: none !important;
+}
+
+.tgvi-bar-drag {
+  cursor: grab;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+  font-size: 11px;
+  padding: 2px 6px 2px 4px;
+  color: #e2e8f0;
+  flex-shrink: 0;
+}
+
+.tgvi-bar-drag:active {
+  cursor: grabbing;
+}
+
+.tgvi-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  flex-shrink: 0;
+}
+
+.tgvi-status-dot.is-paused {
+  background: #94a3b8;
+}
+
+.tgvi-status-dot.is-warn {
+  background: #f59e0b;
+}
+
+.tgvi-status-dot.is-muted {
+  background: #ef4444;
+}
+
+.tgvi-bar-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1f5f9;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.tgvi-bar-btn:hover {
+  background: rgba(42, 171, 238, 0.28);
+  border-color: rgba(42, 171, 238, 0.52);
+}
+
+.tgvi-bar-btn.tgvi-bar-compose {
+  background: rgba(42, 171, 238, 0.2);
+  border-color: rgba(42, 171, 238, 0.45);
+  color: #e0f2fe;
+}
+
+.tgvi-bar-btn.tgvi-bar-more {
+  padding: 4px 7px;
+  border-color: transparent;
+  background: transparent;
+  color: #94a3b8;
+}
+
+.tgvi-bar-btn.tgvi-bar-more:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.tgvi-bar-btn.is-enter-on {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(52, 211, 153, 0.6);
+  color: #a7f3d0;
+}
+
+/* Outgoing message translator modal */
+#tgvi-outgoing-modal {
+  position: fixed;
+  bottom: 78px;
+  right: 20px;
+  width: 340px;
+  max-width: calc(100vw - 32px);
+  z-index: 999999;
+  background: #18202c;
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 14px;
+  padding: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+}
+
+#tgvi-outgoing-modal.is-hidden {
+  display: none;
+}
+
+.tgvi-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+
+.tgvi-modal-close {
+  appearance: none;
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 16px;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.tgvi-modal-close:hover {
+  color: #fff;
+}
+
+.tgvi-modal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.tgvi-modal-select,
+.tgvi-modal-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 23, 42, 0.85);
+  color: #f8fafc;
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
+.tgvi-modal-textarea {
+  resize: vertical;
+  min-height: 64px;
+}
+
+.tgvi-modal-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.tgvi-modal-primary {
+  flex: 1;
+  border: none;
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: #2aabee;
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tgvi-modal-primary:hover {
+  background: #1d96d8;
+}
+
+.tgvi-modal-secondary {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  cursor: pointer;
+}
+
+.tgvi-modal-result {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 12.5px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

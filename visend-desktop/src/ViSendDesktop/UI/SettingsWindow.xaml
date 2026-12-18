@@ -1,0 +1,157 @@
+<Window x:Class="ViSendDesktop.UI.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ViSend Desktop · Cài đặt"
+        Width="495"
+        Height="660"
+        WindowStartupLocation="CenterScreen"
+        Background="#0F1419"
+        ResizeMode="CanMinimize"
+        Closing="Window_Closing"
+        SnapsToDevicePixels="True">
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
+            <StackPanel>
+                <!-- Header -->
+                <StackPanel Margin="0,0,0,10">
+                    <TextBlock Text="ViSend Desktop v1.0" Foreground="#F8FAFC" FontSize="17" FontWeight="Bold" />
+                    <TextBlock Text="Gõ tiếng Việt tự nhiên ở mọi ứng dụng Windows · Powered by Groq + Gemini"
+                               Foreground="#94A3B8" FontSize="12" />
+                </StackPanel>
+
+                <!-- Groq Card -->
+                <Border Background="#161E27" BorderBrush="#2B3948" BorderThickness="1" CornerRadius="12" Padding="12" Margin="0,0,0,10">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <TextBlock Text="⚡ Groq API Key (hỗ trợ nhiều key cách nhau dấu phẩy)" Foreground="#F1F5F9" FontWeight="SemiBold" FontSize="12.5" />
+                            <Button DockPanel.Dock="Right" Content="Lấy Key" Click="OpenGroqLink_Click" Style="{StaticResource ChipBtn}" HorizontalAlignment="Right" />
+                        </DockPanel>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <PasswordBox x:Name="GroqKeyPwd" Style="{StaticResource DarkPasswordBox}" />
+                            <TextBox x:Name="GroqKeyTxt" Style="{StaticResource DarkTextBox}" Visibility="Collapsed" />
+                            <Button Grid.Column="1" Content="👁" Click="ToggleGroqVis_Click" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" />
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <Button x:Name="TestGroqBtn" Content="Kiểm tra Groq &amp; Tải model" Click="TestGroqBtn_Click" Style="{StaticResource GhostBtn}" />
+                            <TextBlock x:Name="GroqTestStatus" Text="" Foreground="#94A3B8" FontSize="11.5" VerticalAlignment="Center" Margin="8,0,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <TextBlock Text="Model Groq chính" Foreground="#94A3B8" FontSize="11.5" Margin="0,0,0,3" />
+                        <ComboBox x:Name="GroqModelCombo" IsEditable="True" Padding="6,4" FontSize="12" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Gemini Card -->
+                <Border Background="#161E27" BorderBrush="#2B3948" BorderThickness="1" CornerRadius="12" Padding="12" Margin="0,0,0,10">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <TextBlock Text="✨ Google Gemini API Key (miễn phí, dự phòng vĩnh viễn)" Foreground="#F1F5F9" FontWeight="SemiBold" FontSize="12.5" />
+                            <Button DockPanel.Dock="Right" Content="Lấy Key" Click="OpenGeminiLink_Click" Style="{StaticResource ChipBtn}" HorizontalAlignment="Right" />
+                        </DockPanel>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <PasswordBox x:Name="GeminiKeyPwd" Style="{StaticResource DarkPasswordBox}" />
+                            <TextBox x:Name="GeminiKeyTxt" Style="{StaticResource DarkTextBox}" Visibility="Collapsed" />
+                            <Button Grid.Column="1" Content="👁" Click="ToggleGeminiVis_Click" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" />
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <Button x:Name="TestGeminiBtn" Content="Kiểm tra Gemini &amp; Tải model" Click="TestGeminiBtn_Click" Style="{StaticResource GhostBtn}" />
+                            <TextBlock x:Name="GeminiTestStatus" Text="" Foreground="#94A3B8" FontSize="11.5" VerticalAlignment="Center" Margin="8,0,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <TextBlock Text="Model Gemini chính" Foreground="#94A3B8" FontSize="11.5" Margin="0,0,0,3" />
+                        <ComboBox x:Name="GeminiModelCombo" IsEditable="True" Padding="6,4" FontSize="12" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Behavior Card -->
+                <Border Background="#161E27" BorderBrush="#2B3948" BorderThickness="1" CornerRadius="12" Padding="12" Margin="0,0,0,10">
+                    <StackPanel>
+                        <TextBlock Text="⚙ Cấu hình dịch &amp; hành vi" Foreground="#F1F5F9" FontWeight="SemiBold" FontSize="12.5" Margin="0,0,0,8" />
+
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Ưu tiên nguồn AI" Foreground="#94A3B8" FontSize="11.5" Margin="0,0,0,3" />
+                                <ComboBox x:Name="EngineCombo" Padding="6,4" FontSize="12">
+                                    <ComboBoxItem Content="Tự động (Groq + Gemini → Google)" Tag="auto" />
+                                    <ComboBoxItem Content="Ưu tiên Google Gemini AI" Tag="gemini" />
+                                    <ComboBoxItem Content="Ưu tiên Groq AI" Tag="groq" />
+                                    <ComboBoxItem Content="Chỉ Google Dịch miễn phí" Tag="google" />
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Ngôn ngữ đích mặc định" Foreground="#94A3B8" FontSize="11.5" Margin="0,0,0,3" />
+                                <ComboBox x:Name="DefaultLangCombo" Padding="6,4" FontSize="12" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Văn phong mặc định" Foreground="#94A3B8" FontSize="11.5" Margin="0,0,0,3" />
+                                <ComboBox x:Name="DefaultVibeCombo" Padding="6,4" FontSize="12" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Xưng hô mặc định" Foreground="#94A3B8" FontSize="11.5" Margin="0,0,0,3" />
+                                <ComboBox x:Name="DefaultPronounCombo" Padding="6,4" FontSize="12" />
+                            </StackPanel>
+                        </Grid>
+
+                        <CheckBox x:Name="FallbackGoogleCheck" Content="Tự dùng Google Dịch nếu Groq &amp; Gemini tạm hết lượt" Style="{StaticResource DarkCheckBox}" />
+                        <CheckBox x:Name="AutoSendAltEnterCheck" Content="Bấm Alt+Enter là tự dịch + dán + nhấn Enter gửi luôn" Style="{StaticResource DarkCheckBox}" />
+                        <CheckBox x:Name="ShowDockCheck" Content="Hiện thanh công cụ nổi gọn trên màn hình" Style="{StaticResource DarkCheckBox}" />
+                        <CheckBox x:Name="StartupCheck" Content="Tự khởi động cùng Windows" Style="{StaticResource DarkCheckBox}" />
+
+                        <TextBlock Text="App áp dụng chế độ ⚡ Việt→Gửi Auto-Enter (cách nhau dấu phẩy):" Foreground="#94A3B8" FontSize="11.5" Margin="0,8,0,3" />
+                        <TextBox x:Name="WhitelistBox" Style="{StaticResource DarkTextBox}" TextWrapping="Wrap" MinHeight="42" />
+
+                        <TextBlock Text="Từ điển thuật ngữ riêng (mỗi dòng: từ = nghĩa chuẩn):" Foreground="#94A3B8" FontSize="11.5" Margin="0,8,0,3" />
+                        <TextBox x:Name="GlossaryBox" Style="{StaticResource DarkTextBox}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Hotkey Cheat Sheet -->
+                <Border Background="#161E27" BorderBrush="#2B3948" BorderThickness="1" CornerRadius="12" Padding="12" Margin="0,0,0,4">
+                    <StackPanel>
+                        <TextBlock Text="⌨️ Phím tắt toàn Windows" Foreground="#F1F5F9" FontWeight="SemiBold" FontSize="12.5" Margin="0,0,0,6" />
+                        <TextBlock Text="• Alt + Enter : Lấy câu tiếng Việt đang gõ → dịch → dán &amp; gửi luôn" Foreground="#CBD5E1" FontSize="11.5" Margin="0,1" />
+                        <TextBlock Text="• Ctrl + Shift + Enter : Dịch &amp; dán đè vào ô chat (CHƯA gửi, để xem lại)" Foreground="#CBD5E1" FontSize="11.5" Margin="0,1" />
+                        <TextBlock Text="• Ctrl + Shift + Y : Bật / Tắt bảng Soạn &amp; Dịch nổi" Foreground="#CBD5E1" FontSize="11.5" Margin="0,1" />
+                        <TextBlock Text="• Ctrl + Shift + Q : Bôi đen tin nhắn ngoại ngữ → Dịch &amp; giải thích lóng" Foreground="#CBD5E1" FontSize="11.5" Margin="0,1" />
+                        <TextBlock Text="• Ctrl + Alt + V : Bật / Tắt nhanh chế độ Auto-Enter trên app chat" Foreground="#CBD5E1" FontSize="11.5" Margin="0,1" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Grid Grid.Row="1" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="SaveNoticeText" Text="" Foreground="#22C55E" FontSize="12" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Content="Đóng" Click="CloseBtn_Click" Style="{StaticResource GhostBtn}" Margin="0,0,8,0" Padding="14,7" />
+            <Button Grid.Column="2" Content="Lưu cấu hình" Click="SaveBtn_Click" Style="{StaticResource PrimaryBtn}" Padding="16,7" />
+        </Grid>
+    </Grid>
+</Window>

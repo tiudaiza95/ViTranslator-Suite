@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>X ViTranslator</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="Logo" class="logo" />
+        <div>
+          <h1>X ViTranslator</h1>
+          <p class="subtitle" id="engineStatus">Đang tải cấu hình...</p>
+        </div>
+      </div>
+      <label class="switch" title="Bật / Tắt tự động dịch">
+        <input type="checkbox" id="enabled" />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <section class="card">
+      <div class="section-title">
+        <span>⚡ Groq AI API (Miễn phí - Hỗ trợ nhiều Key)</span>
+        <a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer" class="link-btn">Lấy Key</a>
+      </div>
+
+      <div class="field">
+        <label for="groqApiKey">Groq API Key (nhiều key cách nhau bởi dấu phẩy)</label>
+        <div class="input-row">
+          <input type="password" id="groqApiKey" placeholder="gsk_1..., gsk_2... (hoặc bỏ trống)" autocomplete="off" />
+          <button type="button" id="toggleKeyVis" class="icon-btn" title="Hiện / Ẩn key">👁</button>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" id="testGroqBtn" class="btn-secondary">Kiểm tra Groq & Tải model</button>
+        <span id="testResult" class="status-msg"></span>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="engine">Ưu tiên nguồn dịch</label>
+          <select id="engine">
+            <option value="auto">Tự động (Groq + Gemini → Google)</option>
+            <option value="gemini">Ưu tiên Google Gemini AI</option>
+            <option value="groq">Ưu tiên Groq AI</option>
+            <option value="google">Chỉ Google Dịch miễn phí</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="tone">Văn phong tiếng Việt</label>
+          <select id="tone">
+            <option value="auto">Tự động thông minh (theo ngữ cảnh)</option>
+            <option value="natural">Tự nhiên / Đời thường</option>
+            <option value="tech_crypto">Công nghệ / Crypto / CT</option>
+            <option value="formal">Trang trọng / Tin tức</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="groqModel">Model Groq</label>
+        <select id="groqModel">
+          <option value="qwen/qwen3.8-27b">qwen/qwen3.8-27b (Mặc định - Chuẩn tiếng Việt)</option>
+          <option value="openai/gpt-oss-120b">openai/gpt-oss-120b (Rất thông minh)</option>
+          <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (Nhanh, nhẹ)</option>
+          <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option>
+          <option value="__custom__">Nhập tên model khác...</option>
+        </select>
+        <input type="text" id="customModel" class="hidden" placeholder="VD: qwen/qwen3.8-27b" />
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-title">
+        <span>✨ Google Gemini AI (Dự phòng & Dịch sâu miễn phí)</span>
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="link-btn">Lấy Key</a>
+      </div>
+
+      <div class="field">
+        <label for="geminiApiKey">Gemini API Key (nhiều key cách nhau bởi dấu phẩy)</label>
+        <div class="input-row">
+          <input type="password" id="geminiApiKey" placeholder="AIzaSy... (dán key Google AI Studio)" autocomplete="off" />
+          <button type="button" id="toggleGeminiKeyVis" class="icon-btn" title="Hiện / Ẩn key">👁</button>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" id="testGeminiBtn" class="btn-secondary">Kiểm tra Gemini & Tải model</button>
+        <span id="geminiTestResult" class="status-msg"></span>
+      </div>
+
+      <div class="field">
+        <label for="geminiModel">Model Gemini</label>
+        <select id="geminiModel">
+          <option value="gemini-2.5-flash">gemini-2.5-flash (Mặc định - Nhanh & Thông minh)</option>
+          <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Tiết kiệm quota nhất)</option>
+          <option value="gemini-2.0-flash">gemini-2.0-flash (Ổn định)</option>
+          <option value="__custom__">Nhập tên model Gemini khác...</option>
+        </select>
+        <input type="text" id="customGeminiModel" class="hidden" placeholder="VD: gemini-2.5-flash" />
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-title"><span>💬 Hiển thị & Phát hiện thông minh</span></div>
+
+      <div class="field">
+        <label for="displayMode">Kiểu hiển thị trên X</label>
+        <select id="displayMode">
+          <option value="replace">Thay thế trực tiếp (có nút xem Gốc)</option>
+          <option value="bilingual">Hiện song song (Gốc + Tiếng Việt)</option>
+        </select>
+      </div>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="showLangBadge" />
+        <span>Hiện nhãn ngôn ngữ nguồn (EN / ZH / JA...) cạnh nút Gốc</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="smartPerChatSkipVi" />
+        <span>Bỏ qua từ ngắn kiểu 'ok/check' trong đoạn chat Việt</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="fallbackToGoogle" />
+        <span>Tự dùng Google Dịch nếu Groq & Gemini tạm hết lượt</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="translateDMs" />
+        <span>Dịch tin nhắn Chat / DM trên X (x.com/i/chat &amp; /messages)</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="translateTweets" />
+        <span>Dịch bài đăng, bình luận &amp; trích dẫn (Tweet)</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="translateOwnMessages" />
+        <span>Dịch cả tin nhắn mình gửi đi trong DM</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="inlineEnterAutoTranslate" />
+        <span>⚡ Gõ tiếng Việt trong ô chat rồi bấm Enter để tự dịch &amp; gửi</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="studioPinned" />
+        <span>📌 Ghim mở bảng Soạn &amp; Dịch sau khi chèn / gửi tin</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="studioLiveTranslate" />
+        <span>✍️ Tự động dịch xem trước khi dừng gõ (tốn thêm lượt AI)</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="showExplainButton" />
+        <span>Hiện nút Giải thích lóng &amp; Trả lời nhanh khi rê chuột vào tin nhắn</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="mirrorPartnerStyle" />
+        <span>🎭 Tự bắt chước văn phong đối phương khi dịch gửi đi (tự nhiên như bản xứ)</span>
+      </label>
+
+      <div class="field" style="margin-top:4px;">
+        <label for="customGlossary">📖 Từ điển thuật ngữ riêng (tùy chọn, mỗi dòng 1 cặp)</label>
+        <textarea id="customGlossary" rows="3" placeholder="VD:&#10;mavel = Marvel&#10;phim tâm lý = drama movies"></textarea>
+      </div>
+
+      <div class="grid-2" style="margin-top:6px;">
+        <div class="field">
+          <label for="outgoingTargetLang">Ngôn ngữ "Soạn &amp; Dịch" (Ctrl+Shift+Y)</label>
+          <select id="outgoingTargetLang">
+            <option value="auto">Tự động theo chat</option>
+            <option value="en">EN · Tiếng Anh (English)</option>
+            <option value="zh-CN">ZH · Tiếng Trung Giản thể</option>
+            <option value="zh-TW">TW · Tiếng Trung Phồn thể</option>
+            <option value="ru">RU · Tiếng Nga (Русский)</option>
+            <option value="ja">JA · Tiếng Nhật (日本語)</option>
+            <option value="ko">KO · Tiếng Hàn (한국어)</option>
+            <option value="id">ID · Tiếng Indonesia</option>
+            <option value="th">TH · Tiếng Thái</option>
+            <option value="es">ES · Tiếng Tây Ban Nha</option>
+            <option value="fr">FR · Tiếng Pháp</option>
+            <option value="de">DE · Tiếng Đức</option>
+            <option value="tr">TR · Tiếng Thổ Nhĩ Kỳ</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="outgoingVibe">Văn phong gửi đi mặc định</label>
+          <select id="outgoingVibe">
+            <option value="casual">💬 Tự nhiên</option>
+            <option value="friendly">😊 Thân mật</option>
+            <option value="playful">😄 Hài hước</option>
+            <option value="polite">💼 Lịch sự</option>
+            <option value="tech">⚡ Công nghệ / Crypto</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <button type="button" id="saveBtn" class="btn-primary">Lưu cấu hình</button>
+      <button type="button" id="clearCacheBtn" class="btn-ghost" title="Xóa bộ nhớ đệm bản dịch để dịch lại mới">Xóa cache (<span id="cacheSize">0</span>)</button>
+      <button type="button" id="clearProfilesBtn" class="btn-ghost" title="Đặt lại trí nhớ ngôn ngữ đã học của các đoạn chat">Đặt lại chat (<span id="profileCount">0</span>)</button>
+    </footer>
+
+    <div id="saveToast" class="toast hidden">Đã lưu cấu hình!</div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

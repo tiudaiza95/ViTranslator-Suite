@@ -1,0 +1,22 @@
+# Build outputs & IDE caches
+bin/
+obj/
+.vs/
+*.user
+*.suo
+publish/
+dist/
+out/
+node_modules/
+
+# User secrets & local runtime configs
+settings.json
+.env
+.env.*
+*.secret*
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini

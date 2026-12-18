@@ -1,0 +1,50 @@
+{
+  "manifest_version": 3,
+  "name": "Telegram ViTranslator - Dịch Telegram Tiếng Việt (Groq AI)",
+  "version": "3.1.0",
+  "description": "Tự động phát hiện ngôn ngữ từng nhóm/bot và dịch tin nhắn, nút bấm trên Telegram Web sang tiếng Việt chuẩn tự nhiên bằng Groq AI, Google Gemini & Google Dịch.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://web.telegram.org/*",
+    "https://api.groq.com/*",
+    "https://generativelanguage.googleapis.com/*",
+    "https://translate.googleapis.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Telegram ViTranslator - Cài đặt dịch tiếng Việt",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://web.telegram.org/*"
+      ],
+      "css": [
+        "content.css",
+        "studio.css"
+      ],
+      "js": [
+        "lang_detector.js",
+        "tokenizer.js",
+        "studio.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

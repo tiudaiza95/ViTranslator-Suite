@@ -1,0 +1,537 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using ViSendDesktop.Core;
+using ViSendDesktop.Models;
+using ViSendDesktop.Native;
+
+namespace ViSendDesktop.UI;
+
+public partial class StudioWindow : Window
+{
+    public event Action? SettingsUpdated;
+    public event Action<string, string?, bool>? ToastRequested;
+
+    private readonly TranslationEngine _engine;
+    private readonly SettingsStore _store;
+    private AppSettings _settings;
+
+    private IntPtr _targetHwnd = IntPtr.Zero;
+    private string _targetProcessName = string.Empty;
+    private string _currentVibe = "casual";
+    private string _currentTargetCode = "en";
+    private string _currentPronoun = "auto";
+    private string _replyContext = string.Empty;
+    private OutgoingResult? _lastResult;
+    private int _selectedVariant = 1;
+    private bool _isLoading;
+    private bool _suppressComboEvents;
+    private bool _forceClose;
+    private CancellationTokenSource? _cts;
+
+    public void ForceClose()
+    {
+        _forceClose = true;
+        Close();
+    }
+
+    public StudioWindow(TranslationEngine engine, SettingsStore store, AppSettings settings)
+    {
+        InitializeComponent();
+        _engine = engine;
+        _store = store;
+        _settings = settings;
+
+        InitCombos();
+        SyncFromSettings(settings);
+    }
+
+    private void InitCombos()
+    {
+        _suppressComboEvents = true;
+        TargetLangCombo.Items.Clear();
+        foreach (var l in Catalog.TargetLanguages)
+        {
+            TargetLangCombo.Items.Add(new ComboBoxItem { Content = $"{l.ShortLabel} · {l.ViName}", Tag = l.Code });
+        }
+
+        PronounCombo.Items.Clear();
+        foreach (var p in Catalog.Pronouns)
+        {
+            PronounCombo.Items.Add(new ComboBoxItem { Content = p.Label, Tag = p.Id });
+        }
+        _suppressComboEvents = false;
+    }
+
+    public void SyncFromSettings(AppSettings settings)
+    {
+        _settings = settings;
+        _currentVibe = settings.DefaultVibe;
+        AutoSendAltEnterCheck.IsChecked = settings.AutoSendOnAltEnter;
+        UpdateVibeButtons();
+        UpdatePinVisual();
+        UpdateEngineBadge();
+        RefreshHistoryAndSnippets();
+    }
+
+    public void PrepareForTargetWindow(ActiveWindowInfo info, string? replyContext = null)
+    {
+        if (info.Hwnd != IntPtr.Zero)
+        {
+            _targetHwnd = info.Hwnd;
+            _targetProcessName = info.ProcessName;
+        }
+
+        _currentTargetCode = SettingsStore.GetEffectiveTargetLang(_settings, _targetProcessName);
+        _currentPronoun = SettingsStore.GetEffectivePronoun(_settings, _targetProcessName);
+
+        _suppressComboEvents = true;
+        SelectComboByTag(TargetLangCombo, _currentTargetCode);
+        SelectComboByTag(PronounCombo, _currentPronoun);
+        _suppressComboEvents = false;
+
+        var langMeta = LanguageDetector.GetTargetLanguage(_currentTargetCode);
+        var appLabel = string.IsNullOrWhiteSpace(_targetProcessName) ? "Desktop" : _targetProcessName;
+        TargetAppBadge.Text = $"{appLabel} · {langMeta.ShortLabel}";
+        UpdateEngineBadge();
+
+        if (!string.IsNullOrWhiteSpace(replyContext))
+        {
+            _replyContext = replyContext.Trim();
+            ReplyContextText.Text = $"↩ Trả lời: \"{_replyContext}\"";
+            ReplyContextBox.Visibility = Visibility.Visible;
+        }
+    }
+
+    public void OpenAndFocus(ActiveWindowInfo info, string? replyContext = null)
+    {
+        PrepareForTargetWindow(info, replyContext);
+
+        if (!IsVisible)
+        {
+            var work = SystemParameters.WorkArea;
+            if (Left <= 0 && Top <= 0)
+            {
+                Left = work.Right - Width - 24;
+                Top = work.Bottom - 470;
+            }
+            Show();
+        }
+        Activate();
+        ViInputBox.Focus();
+    }
+
+    private void UpdateEngineBadge()
+    {
+        bool hasGroq = TranslationEngine.ParseApiKeys(_settings.GroqApiKey).Count > 0;
+        bool hasGemini = TranslationEngine.ParseApiKeys(_settings.GeminiApiKey).Count > 0;
+        if (_settings.Engine == "google") EngineBadge.Text = "Google";
+        else if (hasGroq && hasGemini) EngineBadge.Text = "Groq + Gemini";
+        else if (hasGemini) EngineBadge.Text = "Gemini AI";
+        else if (hasGroq) EngineBadge.Text = "Groq AI";
+        else EngineBadge.Text = "Google Free";
+    }
+
+    private void UpdateVibeButtons()
+    {
+        foreach (var child in VibePanel.Children.OfType<Button>())
+        {
+            bool active = string.Equals(child.Tag as string, _currentVibe, StringComparison.OrdinalIgnoreCase);
+            child.BorderBrush = active
+                ? new SolidColorBrush(Color.FromRgb(0x1D, 0x9B, 0xF0))
+                : new SolidColorBrush(Color.FromRgb(0x2B, 0x39, 0x48));
+            child.Foreground = active
+                ? new SolidColorBrush(Color.FromRgb(0x7D, 0xD3, 0xFC))
+                : new SolidColorBrush(Color.FromRgb(0xCB, 0xD5, 0xE1));
+        }
+    }
+
+    private void UpdatePinVisual()
+    {
+        PinBtn.Foreground = _settings.StudioPinned
+            ? new SolidColorBrush(Color.FromRgb(0x22, 0xC5, 0x5E))
+            : new SolidColorBrush(Color.FromRgb(0x94, 0xA3, 0xB8));
+        PinBtn.ToolTip = _settings.StudioPinned
+            ? "Đang ghim (giữ mở sau khi chèn/gửi)"
+            : "Chưa ghim (tự ẩn sau khi chèn/gửi)";
+    }
+
+    private void RefreshHistoryAndSnippets()
+    {
+        HistoryList.ItemsSource = null;
+        HistoryList.ItemsSource = _settings.RecentHistory.Take(8).ToList();
+
+        SnippetsPanel.Children.Clear();
+        foreach (var snip in _settings.Snippets.Take(6))
+        {
+            var btn = new Button
+            {
+                Content = snip.Length > 34 ? snip.Substring(0, 34) + "..." : snip,
+                Tag = snip,
+                Style = (Style)FindResource("ChipBtn"),
+                Margin = new Thickness(0, 0, 4, 4),
+                ToolTip = snip
+            };
+            btn.Click += (_, _) =>
+            {
+                ViInputBox.Text = snip;
+                _ = TranslateCurrentAsync();
+            };
+            SnippetsPanel.Children.Add(btn);
+        }
+    }
+
+    private async Task<OutgoingResult?> TranslateCurrentAsync()
+    {
+        var text = ViInputBox.Text.Trim();
+        if (string.IsNullOrEmpty(text)) return null;
+
+        _cts?.Cancel();
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+
+        SetBusy(true, "Đang dịch...");
+        try
+        {
+            var res = await _engine.TranslateOutgoingAsync(
+                _settings, text, _currentTargetCode, _currentVibe, _currentPronoun, _replyContext, ct);
+
+            if (ct.IsCancellationRequested) return null;
+            DisplayResult(res);
+            return res;
+        }
+        finally
+        {
+            SetBusy(false, "Dịch");
+        }
+    }
+
+    private void DisplayResult(OutgoingResult res)
+    {
+        if (!res.Ok)
+        {
+            NoteText.Text = $"⚠️ {res.Error}";
+            NoteText.Visibility = Visibility.Visible;
+            return;
+        }
+
+        _lastResult = res;
+        _selectedVariant = 1;
+        Variant2Btn.Visibility = string.IsNullOrWhiteSpace(res.Alt) ? Visibility.Collapsed : Visibility.Visible;
+        ApplySelectedVariant();
+
+        ModelUsedText.Text = res.Engine switch
+        {
+            "gemini" => $"Gemini · {res.ModelUsed}",
+            "groq" => $"Groq · {res.ModelUsed}",
+            _ => "Google Dịch"
+        };
+
+        if (!string.IsNullOrWhiteSpace(res.Warning))
+        {
+            WarningText.Text = $"⚠️ Lưu ý sắc thái: {res.Warning}";
+            WarningStrip.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            WarningStrip.Visibility = Visibility.Collapsed;
+        }
+
+        if (!string.IsNullOrWhiteSpace(res.Note))
+        {
+            NoteText.Text = res.Note;
+            NoteText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            NoteText.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void ApplySelectedVariant()
+    {
+        if (_lastResult == null) return;
+        bool useAlt = _selectedVariant == 2 && !string.IsNullOrWhiteSpace(_lastResult.Alt);
+        ForeignOutBox.Text = useAlt ? _lastResult.Alt : _lastResult.Best;
+
+        var back = useAlt && !string.IsNullOrWhiteSpace(_lastResult.AltBackVi)
+            ? _lastResult.AltBackVi
+            : _lastResult.BackVi;
+
+        if (!string.IsNullOrWhiteSpace(back))
+        {
+            BackViRun.Text = back;
+            BackViStrip.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            BackViStrip.Visibility = Visibility.Collapsed;
+        }
+
+        Variant1Btn.BorderBrush = !useAlt
+            ? new SolidColorBrush(Color.FromRgb(0x1D, 0x9B, 0xF0))
+            : new SolidColorBrush(Color.FromRgb(0x2B, 0x39, 0x48));
+        Variant2Btn.BorderBrush = useAlt
+            ? new SolidColorBrush(Color.FromRgb(0x1D, 0x9B, 0xF0))
+            : new SolidColorBrush(Color.FromRgb(0x2B, 0x39, 0x48));
+    }
+
+    private async Task DispatchToTargetAppAsync(bool pressEnterAfter)
+    {
+        var outText = ForeignOutBox.Text.Trim();
+        if (string.IsNullOrEmpty(outText) && !string.IsNullOrWhiteSpace(ViInputBox.Text))
+        {
+            var res = await TranslateCurrentAsync();
+            if (res == null || !res.Ok) return;
+            outText = ForeignOutBox.Text.Trim();
+        }
+        if (string.IsNullOrEmpty(outText)) return;
+
+        SettingsStore.RecordHistory(
+            _settings,
+            ViInputBox.Text.Trim(),
+            outText,
+            BackViRun.Text,
+            _currentTargetCode);
+        _store.Save(_settings);
+        RefreshHistoryAndSnippets();
+
+        if (!_settings.StudioPinned)
+        {
+            Hide();
+        }
+
+        if (_targetHwnd != IntPtr.Zero)
+        {
+            Win32Interop.ActivateWindow(_targetHwnd);
+            await Task.Delay(90);
+        }
+
+        var prevClip = ClipboardBridge.SafeGetClipboardText();
+        await ClipboardBridge.PasteTextAsync(outText, pressEnterAfter, prevClip);
+
+        ToastRequested?.Invoke(
+            pressEnterAfter ? $"✓ Đã dịch & gửi ({LanguageDetector.GetTargetLanguage(_currentTargetCode).ShortLabel})" : "✓ Đã chèn bản dịch vào app",
+            string.IsNullOrWhiteSpace(BackViRun.Text) ? null : $"🔍 Nghĩa thật: {BackViRun.Text}",
+            false);
+    }
+
+    private void SetBusy(bool busy, string btnLabel)
+    {
+        _isLoading = busy;
+        TranslateBtn.IsEnabled = !busy;
+        TranslateBtn.Content = btnLabel;
+    }
+
+    private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ButtonState == MouseButtonState.Pressed)
+        {
+            try { DragMove(); } catch { }
+        }
+    }
+
+    private void PinBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.StudioPinned = !_settings.StudioPinned;
+        _store.Save(_settings);
+        UpdatePinVisual();
+    }
+
+    private void CloseBtn_Click(object sender, RoutedEventArgs e) => Hide();
+
+    private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (_forceClose) return;
+        e.Cancel = true;
+        Hide();
+    }
+
+    private void Window_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            Hide();
+        }
+    }
+
+    private void VibeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string vibe })
+        {
+            _currentVibe = vibe;
+            _settings.DefaultVibe = vibe;
+            _store.Save(_settings);
+            UpdateVibeButtons();
+            if (!string.IsNullOrWhiteSpace(ViInputBox.Text) && !_isLoading)
+            {
+                _ = TranslateCurrentAsync();
+            }
+        }
+    }
+
+    private void ViInputBox_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+            {
+                e.Handled = true;
+                _ = TranslateAndSendDirectAsync();
+            }
+            else if ((Keyboard.Modifiers & ModifierKeys.Shift) == 0)
+            {
+                e.Handled = true;
+                _ = TranslateCurrentAsync();
+            }
+        }
+    }
+
+    private async Task TranslateAndSendDirectAsync()
+    {
+        var res = await TranslateCurrentAsync();
+        if (res != null && res.Ok)
+        {
+            await DispatchToTargetAppAsync(pressEnterAfter: true);
+        }
+    }
+
+    private void TranslateBtn_Click(object sender, RoutedEventArgs e) => _ = TranslateCurrentAsync();
+
+    private void ClearInputBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ViInputBox.Clear();
+        ForeignOutBox.Clear();
+        BackViStrip.Visibility = Visibility.Collapsed;
+        WarningStrip.Visibility = Visibility.Collapsed;
+        NoteText.Visibility = Visibility.Collapsed;
+        Variant2Btn.Visibility = Visibility.Collapsed;
+        ViInputBox.Focus();
+    }
+
+    private void ClearReplyContext_Click(object sender, RoutedEventArgs e)
+    {
+        _replyContext = string.Empty;
+        ReplyContextBox.Visibility = Visibility.Collapsed;
+    }
+
+    private void Variant1Btn_Click(object sender, RoutedEventArgs e)
+    {
+        _selectedVariant = 1;
+        ApplySelectedVariant();
+    }
+
+    private void Variant2Btn_Click(object sender, RoutedEventArgs e)
+    {
+        _selectedVariant = 2;
+        ApplySelectedVariant();
+    }
+
+    private void CopyOutBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(ForeignOutBox.Text))
+        {
+            ClipboardBridge.SafeSetClipboardText(ForeignOutBox.Text.Trim());
+            ToastRequested?.Invoke("✓ Đã copy bản dịch!", null, false);
+        }
+    }
+
+    private async void RefineBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isLoading || string.IsNullOrWhiteSpace(ForeignOutBox.Text)) return;
+        if (sender is not Button { Tag: string instruction }) return;
+
+        SetBusy(true, "Đang chỉnh...");
+        try
+        {
+            var res = await _engine.RefineOutgoingAsync(
+                _settings,
+                ForeignOutBox.Text.Trim(),
+                ViInputBox.Text.Trim(),
+                instruction,
+                _currentTargetCode,
+                _currentVibe);
+            DisplayResult(res);
+        }
+        finally
+        {
+            SetBusy(false, "Dịch");
+        }
+    }
+
+    private void InsertBtn_Click(object sender, RoutedEventArgs e) => _ = DispatchToTargetAppAsync(pressEnterAfter: false);
+
+    private void SendNowBtn_Click(object sender, RoutedEventArgs e) => _ = DispatchToTargetAppAsync(pressEnterAfter: true);
+
+    private void MoreToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        bool show = MorePanel.Visibility != Visibility.Visible;
+        MorePanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        MoreToggleBtn.Content = show
+            ? "⚙ Tùy chọn · Lịch sử · Mẫu câu ▾"
+            : "⚙ Tùy chọn · Lịch sử · Mẫu câu ▸";
+    }
+
+    private void TargetLangCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressComboEvents) return;
+        if (TargetLangCombo.SelectedItem is ComboBoxItem { Tag: string code })
+        {
+            _currentTargetCode = code;
+            SettingsStore.SetAppTargetLang(_settings, _targetProcessName, code);
+            _store.Save(_settings);
+
+            var langMeta = LanguageDetector.GetTargetLanguage(code);
+            var appLabel = string.IsNullOrWhiteSpace(_targetProcessName) ? "Desktop" : _targetProcessName;
+            TargetAppBadge.Text = $"{appLabel} · {langMeta.ShortLabel}";
+            SettingsUpdated?.Invoke();
+        }
+    }
+
+    private void PronounCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressComboEvents) return;
+        if (PronounCombo.SelectedItem is ComboBoxItem { Tag: string mode })
+        {
+            _currentPronoun = mode;
+            SettingsStore.SetAppPronoun(_settings, _targetProcessName, mode);
+            _store.Save(_settings);
+        }
+    }
+
+    private void AutoSendCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        _settings.AutoSendOnAltEnter = AutoSendAltEnterCheck.IsChecked == true;
+        _store.Save(_settings);
+    }
+
+    private void HistoryItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: HistoryItem item })
+        {
+            ViInputBox.Text = item.Vi;
+            ForeignOutBox.Text = item.Foreign;
+            BackViRun.Text = item.BackVi;
+            BackViStrip.Visibility = string.IsNullOrWhiteSpace(item.BackVi) ? Visibility.Collapsed : Visibility.Visible;
+        }
+    }
+
+    private static void SelectComboByTag(ComboBox combo, string tag)
+    {
+        foreach (ComboBoxItem item in combo.Items)
+        {
+            if (string.Equals(item.Tag as string, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                combo.SelectedItem = item;
+                return;
+            }
+        }
+        if (combo.Items.Count > 0) combo.SelectedIndex = 0;
+    }
+}

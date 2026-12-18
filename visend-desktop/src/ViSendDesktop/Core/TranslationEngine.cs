@@ -1,0 +1,826 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using ViSendDesktop.Models;
+
+namespace ViSendDesktop.Core;
+
+public sealed class TranslationEngine
+{
+    private const string GroqChatEndpoint = "https://api.groq.com/openai/v1/chat/completions";
+    private const string GroqModelsEndpoint = "https://api.groq.com/openai/v1/models";
+    private const string GeminiApiBase = "https://generativelanguage.googleapis.com/v1beta";
+
+    private static readonly Regex ThinkTagRegex = new(@"<think>[\s\S]*?</think>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex FenceStartRegex = new(@"^\s*```(?:json)?\s*", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex FenceEndRegex = new(@"\s*```\s*$", RegexOptions.Compiled);
+
+    private readonly HttpClient _http;
+    private readonly RateLimitTracker _tracker;
+
+    public TranslationEngine(HttpClient? httpClient = null, RateLimitTracker? tracker = null)
+    {
+        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(22) };
+        _tracker = tracker ?? new RateLimitTracker();
+    }
+
+    public static List<string> ParseApiKeys(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return new List<string>();
+        return raw
+            .Split(new[] { ',', ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(k => k.Trim())
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+    }
+
+    public static List<string> GetGroqFailoverChain(string? primary)
+    {
+        var list = new List<string>();
+        void Add(string? m)
+        {
+            if (!string.IsNullOrWhiteSpace(m) && !list.Contains(m, StringComparer.OrdinalIgnoreCase))
+                list.Add(m.Trim());
+        }
+        Add(primary);
+        Add("qwen/qwen3.8-27b");
+        Add("openai/gpt-oss-120b");
+        Add("openai/gpt-oss-20b");
+        return list;
+    }
+
+    public static List<string> GetGeminiFailoverChain(string? primary)
+    {
+        var list = new List<string>();
+        void Add(string? m)
+        {
+            if (!string.IsNullOrWhiteSpace(m) && !list.Contains(m, StringComparer.OrdinalIgnoreCase))
+                list.Add(m.Trim());
+        }
+        Add(primary);
+        Add("gemini-2.5-flash");
+        Add("gemini-2.5-flash-lite");
+        Add("gemini-2.0-flash");
+        return list;
+    }
+
+    public static string? ResolveReasoningEffort(string? model)
+    {
+        if (string.IsNullOrWhiteSpace(model)) return null;
+        var lower = model.ToLowerInvariant();
+        if (lower.Contains("qwen3")) return "none";
+        if (lower.Contains("gpt-oss")) return "low";
+        return null;
+    }
+
+    public static string CleanModelOutput(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var cleaned = ThinkTagRegex.Replace(raw, string.Empty).Trim();
+        cleaned = FenceStartRegex.Replace(cleaned, string.Empty);
+        cleaned = FenceEndRegex.Replace(cleaned, string.Empty).Trim();
+
+        int firstBrace = cleaned.IndexOf('{');
+        int lastBrace = cleaned.LastIndexOf('}');
+        if (firstBrace >= 0 && lastBrace > firstBrace)
+        {
+            return cleaned.Substring(firstBrace, lastBrace - firstBrace + 1);
+        }
+        return cleaned;
+    }
+
+    private static string GetVibeDescription(string? vibe) => (vibe ?? "casual").ToLowerInvariant() switch
+    {
+        "friendly" => "warm, approachable, enthusiastic friendly tone (like a close online friend)",
+        "playful" => "witty, lighthearted, playful, natural internet humor",
+        "polite" => "courteous, clear, respectful, warm-professional",
+        "tech" => "concise, sharp, natural developer / tech / Web3 community phrasing",
+        _ => "casual, natural everyday chat tone matching how native speakers actually message"
+    };
+
+    private static string GetRefineInstructionPrompt(string instruction) => instruction.ToLowerInvariant() switch
+    {
+        "shorter" => "Make the reply noticeably shorter, punchier, and more concise while preserving all key meaning.",
+        "native" => "Rewrite so it sounds 100% like an authentic native speaker messaging casually (remove any textbook or stiff phrasing).",
+        "warmer" => "Make the tone warmer, friendlier, and slightly more affectionate/welcoming without being over-the-top.",
+        "polite" => "Make the tone more courteous, tactful, and polite while still sounding natural.",
+        _ => "Provide a fresh, distinctly worded natural alternative that expresses the exact same intent cleanly."
+    };
+
+    public async Task<OutgoingResult> TranslateOutgoingAsync(
+        AppSettings settings,
+        string viText,
+        string targetLang,
+        string vibe,
+        string pronounMode,
+        string? replyContext,
+        CancellationToken ct = default)
+    {
+        var trimmed = (viText ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return new OutgoingResult { Ok = false, Error = "Chưa có nội dung tiếng Việt." };
+        }
+
+        var langMeta = LanguageDetector.GetTargetLanguage(targetLang);
+        var targetCode = langMeta.Code;
+
+        if (!settings.Engine.Equals("google", StringComparison.OrdinalIgnoreCase))
+        {
+            var glossary = GlossaryParser.BuildGlossaryBlock(settings.CustomGlossary);
+            var pronoun = GlossaryParser.BuildPronounInstruction(pronounMode);
+            var replySection = string.IsNullOrWhiteSpace(replyContext)
+                ? string.Empty
+                : $"\nCONVERSATION CONTEXT (message you are replying to):\n\"{replyContext.Trim()}\"";
+
+            var systemPrompt = $@"You translate Vietnamese messages into completely natural, native-sounding {langMeta.EnglishName} ({targetCode}) for real-time desktop chat apps.
+TARGET VIBE: {GetVibeDescription(vibe)}
+{pronoun}{glossary}{replySection}
+
+RULES:
+1. Auto-fix obvious Vietnamese typos, missing accents, or shorthand (e.g. 'mavel'->'Marvel', 'ko'->'không', 'phim tam ly'->'dramas').
+2. Avoid stiff literal Vietlish. Express the real conversational intent naturally as a native {langMeta.EnglishName} speaker would write.
+3. Preserve all emojis, @mentions, numbers, URLs, and code tokens.
+4. Provide:
+   - ""best"": the main natural translation
+   - ""alt"": a shorter, punchier alternative wording
+   - ""backVi"": an HONEST, faithful Vietnamese back-translation of ""best"" so the Vietnamese sender can verify exact tone and avoid misunderstandings
+   - ""altBackVi"": honest Vietnamese back-translation of ""alt""
+   - ""note"": very short Vietnamese note (max 12 words) if a cultural/idiom choice was made, else """"
+   - ""warning"": short Vietnamese warning ONLY if the phrasing could sound rude, overly blunt, NSFW, or ambiguous in {langMeta.EnglishName}, else """"
+Respond ONLY with valid JSON: {{""best"":""..."",""alt"":""..."",""backVi"":""..."",""altBackVi"":""..."",""note"":""..."",""warning"":""""}}.";
+
+            var ai = await CallAiWithFailoverAsync(settings, systemPrompt, trimmed, 0.35, 700, true, ct);
+            if (ai.Ok && !string.IsNullOrWhiteSpace(ai.Content))
+            {
+                if (TryParseOutgoingJson(ai.Content, targetCode, ai.Engine, ai.ModelUsed, out var parsed))
+                {
+                    return parsed;
+                }
+            }
+
+            if (!settings.FallbackToGoogle)
+            {
+                return new OutgoingResult
+                {
+                    Ok = false,
+                    TargetCode = targetCode,
+                    StatusNote = ai.StatusNote,
+                    Error = ai.Error ?? "Không dịch được bằng AI."
+                };
+            }
+
+            var fbResult = await TranslateOutgoingViaGoogleAsync(trimmed, targetCode, ai.StatusNote, ct);
+            return fbResult;
+        }
+
+        return await TranslateOutgoingViaGoogleAsync(trimmed, targetCode, string.Empty, ct);
+    }
+
+    public async Task<OutgoingResult> RefineOutgoingAsync(
+        AppSettings settings,
+        string draft,
+        string viSource,
+        string instruction,
+        string targetLang,
+        string vibe,
+        CancellationToken ct = default)
+    {
+        var langMeta = LanguageDetector.GetTargetLanguage(targetLang);
+        var targetCode = langMeta.Code;
+        var glossary = GlossaryParser.BuildGlossaryBlock(settings.CustomGlossary);
+
+        var systemPrompt = $@"REFINE TASK: Polish and rewrite a {langMeta.EnglishName} ({targetCode}) chat draft.
+TARGET VIBE: {GetVibeDescription(vibe)}
+MODIFICATION REQUEST: {GetRefineInstructionPrompt(instruction)}{glossary}
+Keep the original Vietnamese intent intact: ""{viSource}"".
+Respond ONLY with valid JSON:
+{{""best"":""..."",""alt"":""..."",""backVi"":""honest Vietnamese meaning of best"",""altBackVi"":""honest Vietnamese meaning of alt"",""note"":""brief Vietnamese explanation of change"",""warning"":""""}}.";
+
+        var ai = await CallAiWithFailoverAsync(settings, systemPrompt, $"Current draft:\n{draft}", 0.4, 700, true, ct);
+        if (ai.Ok && !string.IsNullOrWhiteSpace(ai.Content) &&
+            TryParseOutgoingJson(ai.Content, targetCode, ai.Engine, ai.ModelUsed, out var parsed))
+        {
+            return parsed;
+        }
+
+        return new OutgoingResult
+        {
+            Ok = false,
+            TargetCode = targetCode,
+            StatusNote = ai.StatusNote,
+            Error = ai.Error ?? "AI tạm bận, thử lại sau vài giây."
+        };
+    }
+
+    public async Task<ExplainResult> TranslateAndExplainIncomingAsync(
+        AppSettings settings,
+        string foreignText,
+        CancellationToken ct = default)
+    {
+        var trimmed = (foreignText ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return new ExplainResult { Ok = false, Error = "Chưa chọn đoạn văn bản nào." };
+        }
+
+        if (!settings.Engine.Equals("google", StringComparison.OrdinalIgnoreCase))
+        {
+            var glossary = GlossaryParser.BuildGlossaryBlock(settings.CustomGlossary);
+            var systemPrompt = $@"You help a Vietnamese user understand a foreign chat message accurately, including slang, internet abbreviations, idioms, sarcasm, and emotional subtext.{glossary}
+Respond ONLY with valid JSON:
+{{
+  ""detectedLang"": ""ISO code like en, zh-CN, ja, ko, ru..."",
+  ""translatedVi"": ""Natural, accurate Vietnamese translation"",
+  ""summary"": ""Concise Vietnamese explanation of the sender's tone and real intent (1-2 sentences)"",
+  ""slang"": [{{""term"": ""slang or idiom"", ""meaning"": ""Vietnamese explanation""}}],
+  ""tip"": ""Short practical Vietnamese advice on how to reply appropriately""
+}}.";
+
+            var ai = await CallAiWithFailoverAsync(settings, systemPrompt, trimmed, 0.25, 750, true, ct);
+            if (ai.Ok && !string.IsNullOrWhiteSpace(ai.Content) &&
+                TryParseExplainJson(ai.Content, ai.Engine, ai.ModelUsed, out var parsed))
+            {
+                return parsed;
+            }
+
+            if (!settings.FallbackToGoogle)
+            {
+                return new ExplainResult { Ok = false, Error = ai.Error ?? "Không thể giải thích bằng AI." };
+            }
+        }
+
+        // Google Translate fallback for incoming highlighted text
+        var (vi, detected) = await GoogleTranslateAsync(trimmed, "auto", "vi", ct);
+        if (!string.IsNullOrWhiteSpace(vi))
+        {
+            return new ExplainResult
+            {
+                Ok = true,
+                TranslatedVi = vi,
+                DetectedLang = LanguageDetector.NormalizeLangCode(detected),
+                Summary = "Đã dịch nhanh bằng Google Dịch (bổ sung Groq/Gemini Key để giải thích tiếng lóng & sắc thái sâu hơn).",
+                Engine = "google"
+            };
+        }
+
+        return new ExplainResult { Ok = false, Error = "Không dịch được văn bản đã chọn." };
+    }
+
+    public async Task<KeyTestResult> TestGroqKeyAsync(string rawKeys, CancellationToken ct = default)
+    {
+        var keys = ParseApiKeys(rawKeys);
+        if (keys.Count == 0)
+            return new KeyTestResult { Ok = false, Error = "Chưa nhập Groq API Key." };
+
+        foreach (var key in keys)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, GroqModelsEndpoint);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            try
+            {
+                using var resp = await _http.SendAsync(req, ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                        continue;
+                    var errText = await resp.Content.ReadAsStringAsync(ct);
+                    return new KeyTestResult { Ok = false, Error = $"Groq HTTP {(int)resp.StatusCode}: {TrimMsg(errText)}" };
+                }
+
+                var json = await resp.Content.ReadAsStringAsync(ct);
+                using var doc = JsonDocument.Parse(json);
+                var models = new List<string>();
+                if (doc.RootElement.TryGetProperty("data", out var dataArr) && dataArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in dataArr.EnumerateArray())
+                    {
+                        var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                        if (string.IsNullOrWhiteSpace(id)) continue;
+                        var lower = id.ToLowerInvariant();
+                        if (lower.Contains("whisper") || lower.Contains("guard") || lower.Contains("tts") || lower.Contains("orpheus"))
+                            continue;
+                        models.Add(id);
+                    }
+                }
+                models.Sort(StringComparer.OrdinalIgnoreCase);
+                return new KeyTestResult { Ok = true, Models = models, KeyCount = keys.Count };
+            }
+            catch (Exception ex)
+            {
+                return new KeyTestResult { Ok = false, Error = ex.Message };
+            }
+        }
+        return new KeyTestResult { Ok = false, Error = "Groq API Key không hợp lệ." };
+    }
+
+    public async Task<KeyTestResult> TestGeminiKeyAsync(string rawKeys, CancellationToken ct = default)
+    {
+        var keys = ParseApiKeys(rawKeys);
+        if (keys.Count == 0)
+            return new KeyTestResult { Ok = false, Error = "Chưa nhập Gemini API Key." };
+
+        foreach (var key in keys)
+        {
+            var url = $"{GeminiApiBase}/models?key={Uri.EscapeDataString(key)}";
+            try
+            {
+                using var resp = await _http.GetAsync(url, ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.BadRequest)
+                        continue;
+                    var errText = await resp.Content.ReadAsStringAsync(ct);
+                    return new KeyTestResult { Ok = false, Error = $"Gemini HTTP {(int)resp.StatusCode}: {TrimMsg(errText)}" };
+                }
+
+                var json = await resp.Content.ReadAsStringAsync(ct);
+                using var doc = JsonDocument.Parse(json);
+                var models = new List<string>();
+                if (doc.RootElement.TryGetProperty("models", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in arr.EnumerateArray())
+                    {
+                        var name = item.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+                        if (string.IsNullOrWhiteSpace(name)) continue;
+                        bool supportsGen = false;
+                        if (item.TryGetProperty("supportedGenerationMethods", out var methods) && methods.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var m in methods.EnumerateArray())
+                            {
+                                if (string.Equals(m.GetString(), "generateContent", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    supportsGen = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!supportsGen) continue;
+                        var shortName = name.StartsWith("models/", StringComparison.Ordinal) ? name.Substring(7) : name;
+                        if (shortName.Contains("gemini", StringComparison.OrdinalIgnoreCase))
+                            models.Add(shortName);
+                    }
+                }
+                models.Sort(StringComparer.OrdinalIgnoreCase);
+                return new KeyTestResult { Ok = true, Models = models, KeyCount = keys.Count };
+            }
+            catch (Exception ex)
+            {
+                return new KeyTestResult { Ok = false, Error = ex.Message };
+            }
+        }
+        return new KeyTestResult { Ok = false, Error = "Gemini API Key không hợp lệ." };
+    }
+
+    private sealed record AiCallResult(bool Ok, string Content, string Engine, string ModelUsed, string StatusNote, string? Error);
+
+    private async Task<AiCallResult> CallAiWithFailoverAsync(
+        AppSettings settings,
+        string systemPrompt,
+        string userPrompt,
+        double temperature,
+        int maxTokens,
+        bool jsonMode,
+        CancellationToken ct)
+    {
+        var groqKeys = ParseApiKeys(settings.GroqApiKey);
+        var geminiKeys = ParseApiKeys(settings.GeminiApiKey);
+        var enginePref = (settings.Engine ?? "auto").ToLowerInvariant();
+
+        if (enginePref == "google")
+        {
+            return new AiCallResult(false, string.Empty, "google", string.Empty, string.Empty, "Chế độ Google Dịch");
+        }
+
+        var providers = new List<string>();
+        if (enginePref == "gemini")
+        {
+            if (geminiKeys.Count > 0) providers.Add("gemini");
+            if (groqKeys.Count > 0) providers.Add("groq");
+        }
+        else if (enginePref == "groq")
+        {
+            if (groqKeys.Count > 0) providers.Add("groq");
+            if (geminiKeys.Count > 0) providers.Add("gemini");
+        }
+        else
+        {
+            if (groqKeys.Count > 0) providers.Add("groq");
+            if (geminiKeys.Count > 0) providers.Add("gemini");
+        }
+
+        if (providers.Count == 0)
+        {
+            return new AiCallResult(false, string.Empty, "google", string.Empty, "no_key", "Chưa cấu hình Groq hoặc Gemini Key.");
+        }
+
+        bool sawRateLimit = false;
+        bool sawAuthError = false;
+        string? lastError = null;
+
+        foreach (var provider in providers)
+        {
+            if (provider == "groq")
+            {
+                var models = GetGroqFailoverChain(settings.GroqModel);
+                foreach (var key in groqKeys)
+                {
+                    foreach (var model in models)
+                    {
+                        var slot = $"groq:{key}:{model}";
+                        if (_tracker.IsBlocked(slot))
+                        {
+                            sawRateLimit = true;
+                            continue;
+                        }
+
+                        var r = await CallGroqSingleAsync(key, model, systemPrompt, userPrompt, temperature, maxTokens, jsonMode, ct);
+                        if (r.Ok) return r;
+
+                        lastError = r.Error;
+                        if (r.StatusNote == "rate_limited") sawRateLimit = true;
+                        if (r.StatusNote == "invalid_key")
+                        {
+                            sawAuthError = true;
+                            // Skip remaining models for an invalid key
+                            break;
+                        }
+                    }
+                }
+            }
+            else if (provider == "gemini")
+            {
+                var models = GetGeminiFailoverChain(settings.GeminiModel);
+                foreach (var key in geminiKeys)
+                {
+                    foreach (var model in models)
+                    {
+                        var slot = $"gemini:{key}:{model}";
+                        if (_tracker.IsBlocked(slot))
+                        {
+                            sawRateLimit = true;
+                            continue;
+                        }
+
+                        var r = await CallGeminiSingleAsync(key, model, systemPrompt, userPrompt, temperature, maxTokens, jsonMode, ct);
+                        if (r.Ok) return r;
+
+                        lastError = r.Error;
+                        if (r.StatusNote == "rate_limited") sawRateLimit = true;
+                        if (r.StatusNote == "invalid_key")
+                        {
+                            sawAuthError = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        string statusNote = sawRateLimit ? "rate_limited" : (sawAuthError ? "invalid_key" : "error");
+        string friendly = sawRateLimit
+            ? "AI tạm hết lượt (429). Đã tự động dùng phương án dự phòng."
+            : sawAuthError
+                ? "API Key không hợp lệ hoặc đã bị thu hồi."
+                : TrimMsg(lastError ?? "Lỗi kết nối AI.");
+
+        return new AiCallResult(false, string.Empty, "none", string.Empty, statusNote, friendly);
+    }
+
+    private async Task<AiCallResult> CallGroqSingleAsync(
+        string apiKey,
+        string model,
+        string systemPrompt,
+        string userPrompt,
+        double temperature,
+        int maxTokens,
+        bool jsonMode,
+        CancellationToken ct)
+    {
+        var slot = $"groq:{apiKey}:{model}";
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var useJsonFmt = jsonMode && attempt == 0;
+            var payload = new Dictionary<string, object?>
+            {
+                ["model"] = model,
+                ["messages"] = new object[]
+                {
+                    new { role = "system", content = systemPrompt },
+                    new { role = "user", content = userPrompt }
+                },
+                ["temperature"] = temperature,
+                ["max_tokens"] = maxTokens
+            };
+            if (useJsonFmt)
+            {
+                payload["response_format"] = new { type = "json_object" };
+            }
+            var effort = ResolveReasoningEffort(model);
+            if (!string.IsNullOrEmpty(effort))
+            {
+                payload["reasoning_effort"] = effort;
+            }
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, GroqChatEndpoint);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+            try
+            {
+                using var resp = await _http.SendAsync(req, ct);
+                if (resp.StatusCode == (HttpStatusCode)429)
+                {
+                    var errText = await resp.Content.ReadAsStringAsync(ct);
+                    double retryAfter = resp.Headers.RetryAfter?.Delta?.TotalSeconds ?? 0;
+                    _tracker.MarkRateLimited(slot, RateLimitTracker.ParseRateLimitWaitMs(errText, retryAfter));
+                    return new AiCallResult(false, string.Empty, "groq", model, "rate_limited", errText);
+                }
+                if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                {
+                    _tracker.MarkAuthBlocked(slot);
+                    return new AiCallResult(false, string.Empty, "groq", model, "invalid_key", $"HTTP {(int)resp.StatusCode}");
+                }
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var errText = await resp.Content.ReadAsStringAsync(ct);
+                    if (resp.StatusCode == HttpStatusCode.BadRequest && useJsonFmt &&
+                        (errText.Contains("response_format", StringComparison.OrdinalIgnoreCase) ||
+                         errText.Contains("json_object", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue; // retry without response_format
+                    }
+                    return new AiCallResult(false, string.Empty, "groq", model, "error", errText);
+                }
+
+                var rawJson = await resp.Content.ReadAsStringAsync(ct);
+                using var doc = JsonDocument.Parse(rawJson);
+                var content = doc.RootElement
+                    .GetProperty("choices")[0]
+                    .GetProperty("message")
+                    .GetProperty("content")
+                    .GetString() ?? string.Empty;
+
+                return new AiCallResult(true, content, "groq", model, string.Empty, null);
+            }
+            catch (Exception ex)
+            {
+                return new AiCallResult(false, string.Empty, "groq", model, "error", ex.Message);
+            }
+        }
+        return new AiCallResult(false, string.Empty, "groq", model, "error", "Groq retry exhausted");
+    }
+
+    private async Task<AiCallResult> CallGeminiSingleAsync(
+        string apiKey,
+        string model,
+        string systemPrompt,
+        string userPrompt,
+        double temperature,
+        int maxTokens,
+        bool jsonMode,
+        CancellationToken ct)
+    {
+        var slot = $"gemini:{apiKey}:{model}";
+        var url = $"{GeminiApiBase}/models/{Uri.EscapeDataString(model)}:generateContent?key={Uri.EscapeDataString(apiKey)}";
+
+        var genConfig = new Dictionary<string, object?>
+        {
+            ["temperature"] = temperature,
+            ["maxOutputTokens"] = maxTokens
+        };
+        if (jsonMode)
+        {
+            genConfig["responseMimeType"] = "application/json";
+        }
+
+        var payload = new
+        {
+            systemInstruction = new { parts = new[] { new { text = systemPrompt } } },
+            contents = new[] { new { role = "user", parts = new[] { new { text = userPrompt } } } },
+            generationConfig = genConfig
+        };
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+        try
+        {
+            using var resp = await _http.SendAsync(req, ct);
+            if (resp.StatusCode == (HttpStatusCode)429)
+            {
+                var errText = await resp.Content.ReadAsStringAsync(ct);
+                double retryAfter = resp.Headers.RetryAfter?.Delta?.TotalSeconds ?? 0;
+                _tracker.MarkRateLimited(slot, RateLimitTracker.ParseRateLimitWaitMs(errText, retryAfter));
+                return new AiCallResult(false, string.Empty, "gemini", model, "rate_limited", errText);
+            }
+            if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                _tracker.MarkAuthBlocked(slot);
+                return new AiCallResult(false, string.Empty, "gemini", model, "invalid_key", $"HTTP {(int)resp.StatusCode}");
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                var errText = await resp.Content.ReadAsStringAsync(ct);
+                if (resp.StatusCode == HttpStatusCode.BadRequest &&
+                    errText.Contains("API_KEY_INVALID", StringComparison.OrdinalIgnoreCase))
+                {
+                    _tracker.MarkAuthBlocked(slot);
+                    return new AiCallResult(false, string.Empty, "gemini", model, "invalid_key", errText);
+                }
+                return new AiCallResult(false, string.Empty, "gemini", model, "error", errText);
+            }
+
+            var rawJson = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(rawJson);
+            if (!doc.RootElement.TryGetProperty("candidates", out var cands) || cands.GetArrayLength() == 0)
+            {
+                return new AiCallResult(false, string.Empty, "gemini", model, "error", "Empty Gemini candidates");
+            }
+
+            var parts = cands[0].GetProperty("content").GetProperty("parts");
+            var sb = new StringBuilder();
+            foreach (var p in parts.EnumerateArray())
+            {
+                if (p.TryGetProperty("text", out var t)) sb.Append(t.GetString());
+            }
+            return new AiCallResult(true, sb.ToString(), "gemini", model, string.Empty, null);
+        }
+        catch (Exception ex)
+        {
+            return new AiCallResult(false, string.Empty, "gemini", model, "error", ex.Message);
+        }
+    }
+
+    private async Task<OutgoingResult> TranslateOutgoingViaGoogleAsync(
+        string viText,
+        string targetCode,
+        string statusNote,
+        CancellationToken ct)
+    {
+        var (translated, _) = await GoogleTranslateAsync(viText, "vi", targetCode, ct);
+        if (string.IsNullOrWhiteSpace(translated))
+        {
+            return new OutgoingResult { Ok = false, TargetCode = targetCode, StatusNote = statusNote, Error = "Google Dịch không phản hồi." };
+        }
+        var (backVi, _) = await GoogleTranslateAsync(translated, targetCode, "vi", ct);
+        return new OutgoingResult
+        {
+            Ok = true,
+            Best = translated,
+            Alt = string.Empty,
+            BackVi = backVi,
+            AltBackVi = string.Empty,
+            Note = statusNote == "rate_limited" ? "AI tạm hết lượt, đang dùng Google Dịch" : string.Empty,
+            Engine = "google",
+            TargetCode = targetCode,
+            StatusNote = statusNote
+        };
+    }
+
+    private async Task<(string text, string detectedLang)> GoogleTranslateAsync(
+        string text,
+        string sourceLang,
+        string targetLang,
+        CancellationToken ct)
+    {
+        var url =
+            $"https://translate.googleapis.com/translate_a/single?client=gtx&sl={Uri.EscapeDataString(sourceLang)}&tl={Uri.EscapeDataString(targetLang)}&dt=t&q={Uri.EscapeDataString(text)}";
+        try
+        {
+            using var resp = await _http.GetAsync(url, ct);
+            if (!resp.IsSuccessStatusCode) return (string.Empty, sourceLang);
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var sb = new StringBuilder();
+            if (root.ValueKind == JsonValueKind.Array && root.GetArrayLength() > 0 && root[0].ValueKind == JsonValueKind.Array)
+            {
+                foreach (var seg in root[0].EnumerateArray())
+                {
+                    if (seg.ValueKind == JsonValueKind.Array && seg.GetArrayLength() > 0 && seg[0].ValueKind == JsonValueKind.String)
+                    {
+                        sb.Append(seg[0].GetString());
+                    }
+                }
+            }
+            string detected = (root.GetArrayLength() > 2 && root[2].ValueKind == JsonValueKind.String)
+                ? (root[2].GetString() ?? sourceLang)
+                : sourceLang;
+            return (sb.ToString().Trim(), detected);
+        }
+        catch
+        {
+            return (string.Empty, sourceLang);
+        }
+    }
+
+    private static bool TryParseOutgoingJson(
+        string raw,
+        string targetCode,
+        string engine,
+        string modelUsed,
+        out OutgoingResult result)
+    {
+        result = new OutgoingResult();
+        try
+        {
+            var json = CleanModelOutput(raw);
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            var best = GetStr(r, "best") ?? GetStr(r, "translated") ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(best)) return false;
+
+            result = new OutgoingResult
+            {
+                Ok = true,
+                Best = best.Trim(),
+                Alt = (GetStr(r, "alt") ?? string.Empty).Trim(),
+                BackVi = (GetStr(r, "backVi") ?? string.Empty).Trim(),
+                AltBackVi = (GetStr(r, "altBackVi") ?? string.Empty).Trim(),
+                Note = (GetStr(r, "note") ?? string.Empty).Trim(),
+                Warning = (GetStr(r, "warning") ?? string.Empty).Trim(),
+                Engine = engine,
+                ModelUsed = modelUsed,
+                TargetCode = targetCode
+            };
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryParseExplainJson(
+        string raw,
+        string engine,
+        string modelUsed,
+        out ExplainResult result)
+    {
+        result = new ExplainResult();
+        try
+        {
+            var json = CleanModelOutput(raw);
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            var vi = GetStr(r, "translatedVi") ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(vi)) return false;
+
+            var slangList = new List<SlangItem>();
+            if (r.TryGetProperty("slang", out var slangArr) && slangArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in slangArr.EnumerateArray())
+                {
+                    var term = GetStr(item, "term");
+                    var meaning = GetStr(item, "meaning");
+                    if (!string.IsNullOrWhiteSpace(term) && !string.IsNullOrWhiteSpace(meaning))
+                    {
+                        slangList.Add(new SlangItem { Term = term.Trim(), Meaning = meaning.Trim() });
+                    }
+                }
+            }
+
+            result = new ExplainResult
+            {
+                Ok = true,
+                DetectedLang = LanguageDetector.NormalizeLangCode(GetStr(r, "detectedLang")),
+                TranslatedVi = vi.Trim(),
+                Summary = (GetStr(r, "summary") ?? string.Empty).Trim(),
+                Slang = slangList,
+                Tip = (GetStr(r, "tip") ?? string.Empty).Trim(),
+                Engine = engine,
+                ModelUsed = modelUsed
+            };
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? GetStr(JsonElement obj, string prop)
+    {
+        if (obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var val) && val.ValueKind == JsonValueKind.String)
+        {
+            return val.GetString();
+        }
+        return null;
+    }
+
+    private static string TrimMsg(string msg)
+    {
+        var single = Regex.Replace(msg ?? string.Empty, @"\s+", " ").Trim();
+        return single.Length > 140 ? single.Substring(0, 140) + "..." : single;
+    }
+}
