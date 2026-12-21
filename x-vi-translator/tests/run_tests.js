@@ -532,9 +532,9 @@ global.fetch = async (url, opts) => {
         async json() {
           return {
             models: [
-              { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
-              { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
-              { name: 'models/gemini-2.0-flash', supportedGenerationMethods: ['generateContent'] },
+              { name: 'models/gemini-flash-lite-latest', supportedGenerationMethods: ['generateContent'] },
+              { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+              { name: 'models/gemini-3-flash-preview', supportedGenerationMethods: ['generateContent'] },
             ],
           };
         },
@@ -758,7 +758,7 @@ const Bg = require(path.join(ROOT, 'background.js'));
 
   // v3.1.0 checks: DEFAULT_SETTINGS + parseApiKeys + parseRateLimitWaitMs
   assert.strictEqual(Bg.DEFAULT_SETTINGS.studioLiveTranslate, false);
-  assert.strictEqual(Bg.DEFAULT_SETTINGS.geminiModel, 'gemini-2.5-flash');
+  assert.strictEqual(Bg.DEFAULT_SETTINGS.geminiModel, 'gemini-flash-lite-latest');
   assert.deepStrictEqual(Bg.parseApiKeys('k1, k2; k3\nk1'), ['k1', 'k2', 'k3']);
   assert.strictEqual(Bg.parseRateLimitWaitMs('Please try again in 14m24s.', 0), 864000);
   assert.strictEqual(Bg.parseRateLimitWaitMs('Please try again in 90m.', 0), 20 * 60 * 1000);
@@ -775,7 +775,7 @@ const Bg = require(path.join(ROOT, 'background.js'));
 
   // Groq 429 across ALL Groq models/keys -> automatic failover to Google Gemini!
   await Bg.clearCache();
-  await Bg.saveSettings({ groqApiKey: 'gsk_exhausted', geminiApiKey: 'AIzaTestGemini', engine: 'auto', geminiModel: 'gemini-2.5-flash' });
+  await Bg.saveSettings({ groqApiKey: 'gsk_exhausted', geminiApiKey: 'AIzaTestGemini', engine: 'auto', geminiModel: 'gemini-flash-lite-latest' });
   mockFetchMode = 'groq_429';
   const gemFailoverRes = await Bg.handleTranslateBatch({
     items: [{ id: 5, kind: 'dm', text: 'Groq exhausted -> Gemini rescues', detectedLang: 'en', confidence: 0.9 }],
@@ -790,7 +790,7 @@ const Bg = require(path.join(ROOT, 'background.js'));
   const gemKeyTest = await Bg.handleTestGeminiKey({ geminiApiKey: 'AIzaTestGemini, AIzaBackupGemini' });
   assert.strictEqual(gemKeyTest.ok, true);
   assert.strictEqual(gemKeyTest.keyCount, 2);
-  assert.ok(gemKeyTest.models.includes('gemini-2.5-flash'));
+  assert.ok(gemKeyTest.models.includes('gemini-flash-lite-latest'));
 
   const gemOutRes = await Bg.handleTranslateOutgoing({ text: 'Mình mê phim viễn tưởng', targetLang: 'en' });
   assert.strictEqual(gemOutRes.ok, true);

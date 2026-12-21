@@ -49,7 +49,7 @@ public sealed class AppSettings
     public string GroqApiKey { get; set; } = string.Empty;
     public string GroqModel { get; set; } = "qwen/qwen3.8-27b";
     public string GeminiApiKey { get; set; } = string.Empty;
-    public string GeminiModel { get; set; } = "gemini-2.5-flash";
+    public string GeminiModel { get; set; } = "gemini-flash-lite-latest";
     public bool FallbackToGoogle { get; set; } = true;
 
     public string DefaultTargetLang { get; set; } = "auto";
@@ -240,8 +240,10 @@ public static class Catalog
 
     public static readonly string[] PresetGeminiModels =
     {
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-2.0-flash"
+        "gemini-flash-lite-latest",
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3-flash-preview",
+        "gemini-flash-latest"
     };
 }

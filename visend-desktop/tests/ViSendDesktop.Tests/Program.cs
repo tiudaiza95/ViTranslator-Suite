@@ -167,9 +167,9 @@ internal static class Program
                     {
                         models = new[]
                         {
-                            new { name = "models/gemini-2.5-flash", supportedGenerationMethods = new[] { "generateContent" } },
-                            new { name = "models/gemini-2.5-flash-lite", supportedGenerationMethods = new[] { "generateContent" } },
-                            new { name = "models/gemini-2.0-flash", supportedGenerationMethods = new[] { "generateContent" } }
+                            new { name = "models/gemini-flash-lite-latest", supportedGenerationMethods = new[] { "generateContent" } },
+                            new { name = "models/gemini-3.5-flash-lite", supportedGenerationMethods = new[] { "generateContent" } },
+                            new { name = "models/gemini-3-flash-preview", supportedGenerationMethods = new[] { "generateContent" } }
                         }
                     }));
                 }
@@ -178,6 +178,13 @@ internal static class Program
                     return new HttpResponseMessage((HttpStatusCode)429)
                     {
                         Content = new StringContent("Quota exceeded. Please try again in 30s.")
+                    };
+                }
+                if (Mode == "gem_404_failover" && url.Contains("gemini-2.5-flash"))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.NotFound)
+                    {
+                        Content = new StringContent("Model no longer available to new users.")
                     };
                 }
 
@@ -336,11 +343,18 @@ internal static class Program
 
         // Direct Gemini + TestGeminiKeyAsync
         handler.Mode = "ok";
-        var sGemDirect = new AppSettings { GeminiApiKey = "AIzaKey1, AIzaKey2", Engine = "gemini", GeminiModel = "gemini-2.5-flash" };
+        var sGemDirect = new AppSettings { GeminiApiKey = "AIzaKey1, AIzaKey2", Engine = "gemini", GeminiModel = "gemini-flash-lite-latest" };
         var gemKeyRes = await engine.TestGeminiKeyAsync(sGemDirect.GeminiApiKey);
-        Assert(gemKeyRes.Ok && gemKeyRes.KeyCount == 2 && gemKeyRes.Models.Contains("gemini-2.5-flash"), "TestGeminiKeyAsync");
+        Assert(gemKeyRes.Ok && gemKeyRes.KeyCount == 2 && gemKeyRes.Models.Contains("gemini-flash-lite-latest"), "TestGeminiKeyAsync");
         var rGemDirect = await engine.TranslateOutgoingAsync(sGemDirect, "Mình thích phim viễn tưởng", "en", "casual", "auto", null);
         Assert(rGemDirect.Ok && rGemDirect.Engine == "gemini", "Direct Gemini engine");
+
+        // Gemini 404 deprecated model failover -> gemini-flash-lite-latest
+        handler.Mode = "gem_404_failover";
+        var sGem404 = new AppSettings { GeminiApiKey = "AIzaKey404", Engine = "gemini", GeminiModel = "gemini-2.5-flash" };
+        var rGem404 = await engine.TranslateOutgoingAsync(sGem404, "Xin chào", "en", "casual", "auto", null);
+        Assert(rGem404.Ok && rGem404.Engine == "gemini" && rGem404.ModelUsed == "gemini-flash-lite-latest", "Gemini 404 failover");
+        handler.Mode = "ok";
 
         // Refine & Explain
         var sGroqOk = new AppSettings { GroqApiKey = "gsk_ok", Engine = "groq" };

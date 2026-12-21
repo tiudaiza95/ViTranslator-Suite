@@ -67,9 +67,11 @@ public sealed class TranslationEngine
                 list.Add(m.Trim());
         }
         Add(primary);
-        Add("gemini-2.5-flash");
-        Add("gemini-2.5-flash-lite");
-        Add("gemini-2.0-flash");
+        Add("gemini-flash-lite-latest");
+        Add("gemini-3.5-flash-lite");
+        Add("gemini-3.5-flash");
+        Add("gemini-3-flash-preview");
+        Add("gemini-flash-latest");
         return list;
     }
 
@@ -628,6 +630,18 @@ Respond ONLY with valid JSON:
                 _tracker.MarkAuthBlocked(slot);
                 return new AiCallResult(false, string.Empty, "gemini", model, "invalid_key", $"HTTP {(int)resp.StatusCode}");
             }
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+            {
+                var errText = await resp.Content.ReadAsStringAsync(ct);
+                _tracker.MarkRateLimited(slot, 20L * 60L * 1000L);
+                return new AiCallResult(false, string.Empty, "gemini", model, "model_not_found", errText);
+            }
+            if (resp.StatusCode == HttpStatusCode.ServiceUnavailable)
+            {
+                var errText = await resp.Content.ReadAsStringAsync(ct);
+                _tracker.MarkRateLimited(slot, 60_000L);
+                return new AiCallResult(false, string.Empty, "gemini", model, "overloaded", errText);
+            }
             if (!resp.IsSuccessStatusCode)
             {
                 var errText = await resp.Content.ReadAsStringAsync(ct);
@@ -1028,10 +1042,11 @@ Respond ONLY with valid JSON:
             if (!string.IsNullOrWhiteSpace(m) && !geminiModels.Contains(m, StringComparer.OrdinalIgnoreCase))
                 geminiModels.Add(m.Trim());
         }
-        AddGem("gemini-2.5-flash-lite");
         AddGem(settings.GeminiModel);
-        AddGem("gemini-2.5-flash");
-        AddGem("gemini-2.0-flash");
+        AddGem("gemini-flash-lite-latest");
+        AddGem("gemini-3.5-flash-lite");
+        AddGem("gemini-3-flash-preview");
+        AddGem("gemini-flash-latest");
 
         string? lastErr = null;
 
@@ -1115,6 +1130,18 @@ Respond ONLY with valid JSON:
             {
                 _tracker.MarkAuthBlocked(slot);
                 return new AiCallResult(false, string.Empty, "gemini", model, "invalid_key", $"HTTP {(int)resp.StatusCode}");
+            }
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+            {
+                var errText = await resp.Content.ReadAsStringAsync(ct);
+                _tracker.MarkRateLimited(slot, 20L * 60L * 1000L);
+                return new AiCallResult(false, string.Empty, "gemini", model, "model_not_found", errText);
+            }
+            if (resp.StatusCode == HttpStatusCode.ServiceUnavailable)
+            {
+                var errText = await resp.Content.ReadAsStringAsync(ct);
+                _tracker.MarkRateLimited(slot, 60_000L);
+                return new AiCallResult(false, string.Empty, "gemini", model, "overloaded", errText);
             }
             if (!resp.IsSuccessStatusCode)
             {

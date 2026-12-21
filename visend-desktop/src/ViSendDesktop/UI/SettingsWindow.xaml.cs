@@ -71,7 +71,7 @@ public partial class SettingsWindow : Window
 
         GeminiKeyPwd.Password = s.GeminiApiKey;
         GeminiKeyTxt.Text = s.GeminiApiKey;
-        GeminiModelCombo.Text = string.IsNullOrWhiteSpace(s.GeminiModel) ? "gemini-2.5-flash" : s.GeminiModel;
+        GeminiModelCombo.Text = string.IsNullOrWhiteSpace(s.GeminiModel) ? "gemini-flash-lite-latest" : s.GeminiModel;
 
         SelectByTag(EngineCombo, s.Engine);
         SelectByTag(DefaultLangCombo, s.DefaultTargetLang);
@@ -177,7 +177,7 @@ public partial class SettingsWindow : Window
             {
                 GeminiModelCombo.Items.Add(m);
             }
-            GeminiModelCombo.Text = string.IsNullOrWhiteSpace(current) ? "gemini-2.5-flash" : current;
+            GeminiModelCombo.Text = string.IsNullOrWhiteSpace(current) ? "gemini-flash-lite-latest" : current;
         }
         else
         {
@@ -191,7 +191,7 @@ public partial class SettingsWindow : Window
         _settings.GroqApiKey = GetGroqKeyInput();
         _settings.GroqModel = string.IsNullOrWhiteSpace(GroqModelCombo.Text) ? "qwen/qwen3.8-27b" : GroqModelCombo.Text.Trim();
         _settings.GeminiApiKey = GetGeminiKeyInput();
-        _settings.GeminiModel = string.IsNullOrWhiteSpace(GeminiModelCombo.Text) ? "gemini-2.5-flash" : GeminiModelCombo.Text.Trim();
+        _settings.GeminiModel = string.IsNullOrWhiteSpace(GeminiModelCombo.Text) ? "gemini-flash-lite-latest" : GeminiModelCombo.Text.Trim();
 
         _settings.Engine = (EngineCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
         _settings.DefaultTargetLang = (DefaultLangCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "en";

@@ -19,7 +19,7 @@
     groqApiKey: '',
     groqModel: 'qwen/qwen3.8-27b',
     geminiApiKey: '',
-    geminiModel: 'gemini-2.5-flash',
+    geminiModel: 'gemini-flash-lite-latest',
     tone: 'auto', // 'auto' | 'natural' | 'tech_crypto' | 'formal'
     displayMode: 'replace', // 'replace' | 'bilingual'
     fallbackToGoogle: true,
@@ -86,7 +86,11 @@
   async function getSettings() {
     if (!hasChromeRuntime()) return { ...DEFAULT_SETTINGS };
     const data = await chrome.storage.local.get(SETTINGS_STORAGE_KEY);
-    return { ...DEFAULT_SETTINGS, ...(data[SETTINGS_STORAGE_KEY] || {}) };
+    const merged = { ...DEFAULT_SETTINGS, ...(data[SETTINGS_STORAGE_KEY] || {}) };
+    if (!merged.geminiModel || /^gemini-2\.(0|5)-flash/i.test(merged.geminiModel)) {
+      merged.geminiModel = 'gemini-flash-lite-latest';
+    }
+    return merged;
   }
 
   function parseApiKeys(raw) {
@@ -297,7 +301,7 @@
     if (engine === 'groq') {
       scope = `${settings.groqModel}:${effectiveTone || 'natural'}:${pScope}${gScope}`;
     } else if (engine === 'gemini') {
-      scope = `${settings.geminiModel || 'gemini-2.5-flash'}:${effectiveTone || 'natural'}:${pScope}${gScope}`;
+      scope = `${settings.geminiModel || 'gemini-flash-lite-latest'}:${effectiveTone || 'natural'}:${pScope}${gScope}`;
     }
     return `${engine}:${scope}:${langScope}:${kind || 'dm'}:${makeTextHash(text)}`;
   }
@@ -453,9 +457,11 @@
   function getGeminiFailoverChain(primaryModel) {
     const candidates = [
       primaryModel,
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
-      'gemini-2.0-flash',
+      'gemini-flash-lite-latest',
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-3-flash-preview',
+      'gemini-flash-latest',
     ].filter(Boolean);
     return Array.from(new Set(candidates));
   }
@@ -654,6 +660,14 @@
           }
           if (err.status === 429) {
             slotCooldownUntil.set(slotKey, Date.now() + parseRateLimitWaitMs(err.bodyText, err.retryAfter));
+            continue;
+          }
+          if (err.status === 404) {
+            slotCooldownUntil.set(slotKey, Date.now() + 20 * 60 * 1000);
+            continue;
+          }
+          if (err.status === 503) {
+            slotCooldownUntil.set(slotKey, Date.now() + 60 * 1000);
             continue;
           }
           slotCooldownUntil.set(slotKey, Date.now() + 8000);
@@ -1386,8 +1400,8 @@
         .map((m) => String(m.name || '').replace(/^models\//, ''))
         .filter((id) => /^gemini-/i.test(id) && !/embedding|imagen|veo|aqa|tts/i.test(id))
         .sort((a, b) => {
-          if (a === 'gemini-2.5-flash') return -1;
-          if (b === 'gemini-2.5-flash') return 1;
+          if (a === 'gemini-flash-lite-latest') return -1;
+          if (b === 'gemini-flash-lite-latest') return 1;
           return a.localeCompare(b);
         });
       clearProviderCooldowns('gemini');

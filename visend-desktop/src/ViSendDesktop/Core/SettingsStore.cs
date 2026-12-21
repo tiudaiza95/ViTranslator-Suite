@@ -82,6 +82,11 @@ public sealed class SettingsStore
                         loaded.AutoOverlayOnChatSwitch = true;
                         loaded.SettingsSchemaVersion = 3;
                     }
+                    if (loaded.GeminiModel is "gemini-2.5-flash" or "gemini-2.5-flash-lite" or "gemini-2.0-flash" ||
+                        string.IsNullOrWhiteSpace(loaded.GeminiModel))
+                    {
+                        loaded.GeminiModel = "gemini-flash-lite-latest";
+                    }
                     return loaded;
                 }
             }

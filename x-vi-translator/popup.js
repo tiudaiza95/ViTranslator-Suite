@@ -2,7 +2,7 @@
   'use strict';
 
   const DEFAULT_MODEL = 'qwen/qwen3.8-27b';
-  const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+  const DEFAULT_GEMINI_MODEL = 'gemini-flash-lite-latest';
   const PRESET_MODELS = [
     'qwen/qwen3.8-27b',
     'openai/gpt-oss-120b',
@@ -10,9 +10,11 @@
     'llama-3.3-70b-versatile',
   ];
   const PRESET_GEMINI_MODELS = [
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-2.0-flash',
+    'gemini-flash-lite-latest',
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash',
+    'gemini-3-flash-preview',
+    'gemini-flash-latest',
   ];
 
   const LEGACY_OUTGOING_MAP = {

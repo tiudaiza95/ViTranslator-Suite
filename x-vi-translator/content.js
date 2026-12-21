@@ -172,7 +172,7 @@
     groqApiKey: '',
     groqModel: 'qwen/qwen3.8-27b',
     geminiApiKey: '',
-    geminiModel: 'gemini-2.5-flash',
+    geminiModel: 'gemini-flash-lite-latest',
     tone: 'auto',
     displayMode: 'replace',
     fallbackToGoogle: true,
