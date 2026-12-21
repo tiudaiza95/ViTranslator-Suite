@@ -177,7 +177,7 @@ public partial class FloatingDockWindow : Window
         var header = new MenuItem
         {
             Header = string.IsNullOrWhiteSpace(_currentAppName)
-                ? "ViSend Desktop v1.1"
+                ? "ViSend Desktop v1.2.2"
                 : string.IsNullOrWhiteSpace(_currentChatName)
                     ? $"App: {_currentAppName}"
                     : $"{_currentAppName} · {_currentChatName}",

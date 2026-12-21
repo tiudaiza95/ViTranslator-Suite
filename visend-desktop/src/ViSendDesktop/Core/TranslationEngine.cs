@@ -974,7 +974,7 @@ Respond ONLY with valid JSON:
             "5. Return each item's tight bounding box in normalized 0..1000 coordinates [ymin, xmin, ymax, xmax] relative to the image.\n" +
             "6. IGNORE Vietnamese messages, date pills (e.g. 'Tháng 11 20'), pure timestamps ('10:18 PM'), pure '/start' commands, and app UI chrome.\n" +
             "7. If all visible chat messages are already Vietnamese, return \"lang\":\"vi\" and \"items\":[].\n" +
-            "Example output format:\n" +
+            "Respond ONLY with valid JSON. Example output format:\n" +
             "{\"lang\":\"zh-CN\",\"chatName\":\"星驰管家\",\"lastIncoming\":\"你好，欢迎加入群组！\",\"items\":[{\"box\":[718,45,790,870],\"orig\":\"你好，欢迎加入群组！\",\"vi\":\"Xin chào, chào mừng bạn tham gia nhóm!\",\"isButton\":false}]}";
 
         var ai = await CallVisionAiAsync(
@@ -983,8 +983,9 @@ Respond ONLY with valid JSON:
             "Extract exact \"orig\" text and translate every foreign chat message bubble and bot button into natural Vietnamese (tiếng Việt có dấu) in \"vi\" with normalized [ymin, xmin, ymax, xmax] bounding boxes.",
             jpegBase64,
             0.1,
-            1200,
-            ct);
+            4096,
+            ct,
+            overlay: true);
 
         if (!ai.Ok || string.IsNullOrWhiteSpace(ai.Content))
         {
@@ -1011,19 +1012,20 @@ Respond ONLY with valid JSON:
                     if (!el.TryGetProperty("box", out var boxEl) || boxEl.ValueKind != JsonValueKind.Array || boxEl.GetArrayLength() != 4)
                         continue;
 
-                    int y1 = (int)Math.Round(boxEl[0].GetDouble());
-                    int x1 = (int)Math.Round(boxEl[1].GetDouble());
-                    int y2 = (int)Math.Round(boxEl[2].GetDouble());
-                    int x2 = (int)Math.Round(boxEl[3].GetDouble());
+                    if (boxEl.EnumerateArray().Any(v => v.ValueKind != JsonValueKind.Number ||
+                        !v.TryGetDouble(out var n) || !double.IsFinite(n))) continue;
+                    double scale = boxEl.EnumerateArray().All(v => v.GetDouble() <= 1) ? 1000 : 1;
+                    int Coord(int i) => (int)Math.Round(Math.Clamp(boxEl[i].GetDouble() * scale, 0, 1000));
+                    int y1 = Coord(0), x1 = Coord(1), y2 = Coord(2), x2 = Coord(3);
                     if (y2 <= y1 || x2 <= x1) continue;
 
                     bool isBtn = el.TryGetProperty("isButton", out var bEl) && bEl.ValueKind == JsonValueKind.True;
                     items.Add(new OverlayBubbleItem
                     {
-                        NormY1 = Math.Clamp(y1, 0, 1000),
-                        NormX1 = Math.Clamp(x1, 0, 1000),
-                        NormY2 = Math.Clamp(y2, 0, 1000),
-                        NormX2 = Math.Clamp(x2, 0, 1000),
+                        NormY1 = y1,
+                        NormX1 = x1,
+                        NormY2 = y2,
+                        NormX2 = x2,
                         OriginalText = orig,
                         TranslatedVi = string.IsNullOrWhiteSpace(vi) ? orig : vi,
                         IsButton = isBtn
@@ -1032,7 +1034,7 @@ Respond ONLY with valid JSON:
             }
 
             // Hard post-validation guard: if Vision lazily echoed foreign text into "vi", force-translate it!
-            if (lang != "vi" && items.Count > 0)
+            if (items.Count > 0)
             {
                 var needsFix = items.Where(it => NeedsVietnameseTranslation(it.TranslatedVi, it.OriginalText)).ToList();
                 if (needsFix.Count > 0)
@@ -1105,6 +1107,8 @@ Respond ONLY with valid JSON:
             }
         }
 
+        if (!settings.FallbackToGoogle) return;
+
         // 2. Per-item Google Translate fallback for anything STILL containing foreign script / untranslated
         foreach (var it in items)
         {
@@ -1127,7 +1131,8 @@ Respond ONLY with valid JSON:
         string jpegBase64,
         double temperature,
         int maxTokens,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool overlay = false)
     {
         var geminiKeys = ParseApiKeys(settings.GeminiApiKey);
         var groqKeys = ParseApiKeys(settings.GroqApiKey);
@@ -1145,33 +1150,50 @@ Respond ONLY with valid JSON:
         AddGem("gemini-3-flash-preview");
         AddGem("gemini-flash-latest");
 
-        string? lastErr = null;
-
-        foreach (var key in geminiKeys)
-        {
-            foreach (var model in geminiModels)
-            {
-                var slot = $"gemini:{key}:{model}";
-                if (_tracker.IsBlocked(slot)) continue;
-                var r = await CallGeminiVisionSingleAsync(key, model, systemPrompt, userPrompt, jpegBase64, temperature, maxTokens, ct);
-                if (r.Ok) return r;
-                lastErr = r.Error;
-                if (r.StatusNote == "invalid_key") break;
-            }
-        }
-
-        // Groq multimodal vision (verified live on qwen/qwen3.8-27b)
+        // For live overlays try the other provider promptly if the primary is busy.
         const string groqVisionModel = "qwen/qwen3.8-27b";
-        foreach (var key in groqKeys)
+        var gemini = geminiKeys.SelectMany(key => geminiModels.Select(model => (key, model, useGroq: false)));
+        var groq = groqKeys.Select(key => (key, model: groqVisionModel, useGroq: true));
+        var attempts = overlay ? gemini.Take(1).Concat(groq).Concat(gemini.Skip(1)) : gemini.Concat(groq);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (overlay) budget.CancelAfter(TimeSpan.FromSeconds(28));
+        var rejected = new HashSet<string>();
+        string? lastErr = null;
+        foreach (var (key, model, useGroq) in attempts)
         {
-            var slot = $"groq:{key}:{groqVisionModel}";
-            if (_tracker.IsBlocked(slot)) continue;
-            var r = await CallGroqVisionSingleAsync(key, groqVisionModel, systemPrompt, userPrompt, jpegBase64, temperature, maxTokens, ct);
-            if (r.Ok) return r;
-            lastErr = r.Error;
+            ct.ThrowIfCancellationRequested();
+            if (budget.IsCancellationRequested) break;
+            var provider = useGroq ? "groq" : "gemini";
+            var slot = $"{provider}:{key}:{model}";
+            if (rejected.Contains(key) || _tracker.IsBlocked(slot)) continue;
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+            if (overlay) attempt.CancelAfter(TimeSpan.FromSeconds(12));
+            var result = useGroq
+                ? await CallGroqVisionSingleAsync(key, model, systemPrompt, userPrompt, jpegBase64, temperature, maxTokens, attempt.Token)
+                : await CallGeminiVisionSingleAsync(key, model, systemPrompt, userPrompt, jpegBase64, temperature, maxTokens, attempt.Token);
+            ct.ThrowIfCancellationRequested();
+            if (result.Ok && (!overlay || HasOverlayItemsArray(result.Content))) return result;
+            if (result.StatusNote == "invalid_key") rejected.Add(key);
+            lastErr = result.StatusNote switch
+            {
+                "rate_limited" => "AI đang giới hạn lượt dịch. Hãy thử lại sau.",
+                "invalid_key" => "Hãy kiểm tra khóa API trong Cài đặt.",
+                _ => "AI chưa trả về bản dịch đầy đủ. Hãy thử dịch lại màn hình."
+            };
         }
+        return new AiCallResult(false, string.Empty, "none", string.Empty, "vision_unavailable",
+            lastErr ?? "Chưa có mô hình nhận diện ảnh khả dụng. Hãy kiểm tra API hoặc thử lại sau.");
+    }
 
-        return new AiCallResult(false, string.Empty, "none", string.Empty, "vision_unavailable", lastErr ?? "No vision model available");
+    private static bool HasOverlayItemsArray(string content)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(CleanModelOutput(content));
+            return doc.RootElement.ValueKind == JsonValueKind.Object &&
+                   doc.RootElement.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array;
+        }
+        catch (JsonException) { return false; }
     }
 
     private async Task<AiCallResult> CallGeminiVisionSingleAsync(

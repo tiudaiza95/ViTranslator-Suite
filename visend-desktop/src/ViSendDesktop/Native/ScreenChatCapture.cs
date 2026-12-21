@@ -20,6 +20,7 @@ public sealed class CapturedChatPane
     public int Height { get; set; }
     public ulong HeaderHash { get; set; }
     public ulong ContentHash { get; set; }
+    public ulong DetailHash { get; set; }
     public string JpegBase64 { get; set; } = string.Empty;
     public List<DetectedBubbleBand> Bands { get; set; } = new();
     public byte CanvasR { get; set; } = 15;
@@ -50,6 +51,68 @@ public static class ScreenChatCapture
 
     public static int HammingDistance(ulong a, ulong b) => BitOperations.PopCount(a ^ b);
 
+    // Telegram lets the user resize both side panels. Look for a persistent
+    // vertical edge across the message area, excluding the header and composer.
+    // Only the final cropped conversation is encoded for Vision.
+    public static (int Left, int Right) FindChatColumns(byte[] bgr, int width, int rows, int stride)
+    {
+        if (width < 400 || rows < 8 || stride < width * 3 || bgr.Length < (long)rows * stride)
+            return (0, width);
+
+        int Divider(int start, int end)
+        {
+            int best = 0, bestScore = 0;
+            for (int x = start; x < end; x++)
+            {
+                int hits = 0, score = 0;
+                for (int y = 0; y < rows; y++)
+                {
+                    int i = y * stride + 3 * x;
+                    int delta = Math.Abs(bgr[i] - bgr[i - 3]) + Math.Abs(bgr[i + 1] - bgr[i - 2]) +
+                                Math.Abs(bgr[i + 2] - bgr[i - 1]);
+                    if (delta >= 10) { hits++; score += Math.Min(65, delta); }
+                }
+                if (hits * 10 >= rows * 8 && score > bestScore) { best = x; bestScore = score; }
+            }
+            return best;
+        }
+
+        int left = Divider(Math.Max(width / 28, 45), width / 2);
+        int right = Divider(width * 57 / 100, width - 60);
+        if (right == 0) right = width;
+        return (left, right);
+    }
+
+    private static (IntPtr Hwnd, Win32Interop.RECT Frame, long At, int Left, int Right) _columns;
+
+    private static (int Left, int Right) GetTelegramColumns(IntPtr hwnd, Win32Interop.RECT frame, double dpi)
+    {
+        long now = Environment.TickCount64;
+        if (_columns.Hwnd == hwnd && _columns.Frame.Equals(frame) && now - _columns.At < 1200)
+            return (_columns.Left, _columns.Right);
+        int width = frame.Width;
+        int margin = (int)(110 * dpi);
+        int height = frame.Height - 2 * margin;
+        if (height < 80 || width > 8192 || height > 8192) return (0, width);
+        using var local = new Drawing.Bitmap(width, height, Imaging.PixelFormat.Format24bppRgb);
+        using (var g = Drawing.Graphics.FromImage(local))
+            g.CopyFromScreen(frame.Left, frame.Top + margin, 0, 0, local.Size, Drawing.CopyPixelOperation.SourceCopy);
+        const int rows = 32;
+        int stride = width * 3;
+        var sample = new byte[rows * stride];
+        var data = local.LockBits(new Drawing.Rectangle(0, 0, width, height), Imaging.ImageLockMode.ReadOnly,
+            Imaging.PixelFormat.Format24bppRgb);
+        try
+        {
+            for (var y = 0; y < rows; y++)
+                Marshal.Copy(data.Scan0 + (y * height / rows) * data.Stride, sample, y * stride, stride);
+        }
+        finally { local.UnlockBits(data); }
+        var edges = FindChatColumns(sample, width, rows, stride);
+        _columns = (hwnd, frame, now, edges.Left, edges.Right);
+        return edges;
+    }
+
     public static bool TryGetChatPaneCropRect(IntPtr hwnd, out Win32Interop.RECT cropRect)
     {
         cropRect = default;
@@ -78,8 +141,31 @@ public static class ScreenChatCapture
             rightOffset = (int)(w * 0.96);
         }
 
-        int top = rect.Top + 32;
-        int bottom = rect.Bottom - 54;
+        var dpi = Win32Interop.GetWindowDpiScale(hwnd);
+        if (w >= 600 * dpi && hwnd == Win32Interop.GetForegroundWindow())
+        {
+            try
+            {
+                Win32Interop.GetWindowThreadProcessId(hwnd, out var pid);
+                using var proc = Process.GetProcessById((int)pid);
+                if (proc.ProcessName.Equals("Telegram", StringComparison.OrdinalIgnoreCase))
+                {
+                    var edges = GetTelegramColumns(hwnd, rect, dpi);
+                    if (edges.Left > 0 && edges.Right - edges.Left >= 230 * dpi)
+                    {
+                        leftOffset = edges.Left + 3;
+                        rightOffset = edges.Right - 5;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or ArgumentException or
+                                        ExternalException or InvalidOperationException)
+            {
+                // Transient resize or process exit. Keep the conservative center crop.
+            }
+        }
+        int top = rect.Top + (int)(32 * dpi);
+        int bottom = rect.Bottom - (int)(54 * dpi);
         if (rightOffset - leftOffset < 160 || bottom - top < 140) return false;
 
         cropRect = new Win32Interop.RECT
@@ -101,8 +187,14 @@ public static class ScreenChatCapture
         IntPtr hwnd,
         out ulong headerHash,
         out ulong contentHash,
-        out Win32Interop.RECT cropScreenRect)
+        out Win32Interop.RECT cropScreenRect) =>
+        TryCapturePaneHashes(hwnd, out headerHash, out contentHash, out cropScreenRect, out _);
+
+    public static bool TryCapturePaneHashes(
+        IntPtr hwnd, out ulong headerHash, out ulong contentHash,
+        out Win32Interop.RECT cropScreenRect, out ulong detailHash)
     {
+        detailHash = 0;
         headerHash = 0UL;
         contentHash = 0UL;
         if (!TryGetChatPaneCropRect(hwnd, out cropScreenRect)) return false;
@@ -118,9 +210,10 @@ public static class ScreenChatCapture
                     new Drawing.Size(cropW, cropH), Drawing.CopyPixelOperation.SourceCopy);
             }
 
-            int hdrH = Math.Min(48, Math.Max(24, cropH / 6));
+            int hdrH = Math.Min((int)(48 * Win32Interop.GetWindowDpiScale(hwnd)), cropH / 4);
             headerHash = ComputeRegionHash(paneBmp, new Drawing.Rectangle(0, 0, cropW, hdrH));
             contentHash = ComputeRegionHash(paneBmp, new Drawing.Rectangle(0, hdrH, cropW, Math.Max(24, cropH - hdrH)));
+            detailHash = ComputeTextDetail(paneBmp, hdrH);
             return headerHash != 0UL || contentHash != 0UL;
         }
         catch
@@ -131,8 +224,8 @@ public static class ScreenChatCapture
 
     public static CapturedChatPane? CaptureChatPaneForOverlay(
         IntPtr hwnd,
-        int maxDim = 720,
-        long jpegQuality = 72L)
+        int maxDim = 1200,
+        long jpegQuality = 86L)
     {
         if (!TryGetChatPaneCropRect(hwnd, out var cropRect)) return null;
 
@@ -147,7 +240,7 @@ public static class ScreenChatCapture
                     new Drawing.Size(cropW, cropH), Drawing.CopyPixelOperation.SourceCopy);
             }
 
-            int hdrH = Math.Min(48, Math.Max(24, cropH / 6));
+            int hdrH = Math.Min((int)(48 * Win32Interop.GetWindowDpiScale(hwnd)), cropH / 4);
             ulong headerHash = ComputeRegionHash(raw, new Drawing.Rectangle(0, 0, cropW, hdrH));
             ulong contentHash = ComputeRegionHash(raw, new Drawing.Rectangle(0, hdrH, cropW, Math.Max(24, cropH - hdrH)));
 
@@ -163,7 +256,7 @@ public static class ScreenChatCapture
                 int bytesLen = Math.Abs(stride) * cropH;
                 var bgr = new byte[bytesLen];
                 Marshal.Copy(bd.Scan0, bgr, 0, bytesLen);
-                detection = BubbleSnapper.DetectBands(bgr, cropW, cropH, Math.Abs(stride), headerSkipY: Math.Min(54, hdrH + 6));
+                detection = BubbleSnapper.DetectBands(bgr, cropW, cropH, Math.Abs(stride), headerSkipY: hdrH + 6);
             }
             finally
             {
@@ -178,6 +271,7 @@ public static class ScreenChatCapture
                 Height = cropH,
                 HeaderHash = headerHash,
                 ContentHash = contentHash,
+                DetailHash = ComputeTextDetail(raw, hdrH),
                 JpegBase64 = jpegB64,
                 Bands = detection.Bands,
                 CanvasR = detection.CanvasR,
@@ -237,6 +331,31 @@ public static class ScreenChatCapture
             scaled.Save(ms, Imaging.ImageFormat.Jpeg);
         }
         return Convert.ToBase64String(ms.ToArray());
+    }
+
+    // A coarse 16x4 thumbnail often looks identical after a short message changes.
+    // Sample high-contrast strokes locally; keep just a fingerprint, never the pixels.
+    private static ulong ComputeTextDetail(Drawing.Bitmap src, int headerHeight)
+    {
+        ulong hash = 14695981039346656037UL;
+        var rect = new Drawing.Rectangle(0, 0, src.Width, src.Height);
+        var data = src.LockBits(rect, Imaging.ImageLockMode.ReadOnly, Imaging.PixelFormat.Format24bppRgb);
+        try
+        {
+            var row = new byte[src.Width * 3];
+            for (int y = headerHeight + 6; y < src.Height - 6; y += 4)
+            {
+                Marshal.Copy(data.Scan0 + y * data.Stride, row, 0, row.Length);
+                for (int i = 25; i < row.Length - 24; i += 9)
+                {
+                    // Green-channel contrast is a cheap approximation of luminance.
+                    if (Math.Abs(row[i] - row[i - 6]) < 60) continue;
+                    hash = unchecked((hash ^ (uint)(y * row.Length + i)) * 1099511628211UL);
+                }
+            }
+        }
+        finally { src.UnlockBits(data); }
+        return hash;
     }
 
     private static ulong ComputeRegionHash(Drawing.Bitmap src, Drawing.Rectangle region)

@@ -385,6 +385,8 @@ public static class Win32Interop
         var hwnd = new WindowInteropHelper(window).Handle;
         if (hwnd == IntPtr.Zero) return;
 
+        // Keep ViSend's dock and notifications out of chat screenshots.
+        SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         long addBits = (uint)(WS_EX_NOACTIVATE | (toolWindow ? WS_EX_TOOLWINDOW : 0));
         if (IntPtr.Size == 8)
         {

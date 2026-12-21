@@ -67,6 +67,8 @@ internal static class Program
 
                 if (body.Contains("image_url"))
                 {
+                    if (!sys.Contains("json", StringComparison.OrdinalIgnoreCase))
+                        return JsonResp(HttpStatusCode.BadRequest, "Missing JSON instruction");
                     if (Mode == "vision_vi")
                     {
                         return GroqJson(new
@@ -200,6 +202,8 @@ internal static class Program
 
                 if (body.Contains("inlineData"))
                 {
+                    if (Mode == "broken_vision")
+                        return JsonResp(HttpStatusCode.OK, """{"candidates":[{"content":{"parts":[{"text":"{broken"}]}}]}""");
                     var gemPayload = body.Contains("every foreign chat message bubble")
                         ? JsonSerializer.Serialize(new
                         {
@@ -539,8 +543,8 @@ internal static class Program
         // Overlay cache hit (dist <= 3) & miss (dist > 3)
         var ovRect = new Win32Interop.RECT { Left = 100, Top = 100, Right = 600, Bottom = 800 };
         chatCache.RecordOverlay("Telegram", hA, hA, groqOv, ovRect, nowMs: 1000);
-        Assert(chatCache.TryGetOverlay("Telegram", hB, out var ovHit, nowMs: 2000) && ovHit!.Result.Items.Count == 2, "Overlay cache hit (dist 1)");
-        Assert(!chatCache.TryGetOverlay("Telegram", hFar, out _, nowMs: 2000), "Overlay cache miss (dist 64)");
+        Assert(chatCache.TryGetOverlay("Telegram", hB, hA, ovRect, out var ovHit, nowMs: 2000) && ovHit!.Result.Items.Count == 2, "Overlay cache hit (dist 1)");
+        Assert(!chatCache.TryGetOverlay("Telegram", hFar, hA, ovRect, out _, nowMs: 2000), "Overlay cache miss (dist 64)");
 
         // v1.2.1 Regression Test 1: Sidebar bleed (#17212B left & right strips) + #0E1621 interior canvas
         var bleedBuf = new byte[sh * stride];
@@ -565,6 +569,33 @@ internal static class Program
         handler.Mode = "ok";
         Console.WriteLine("   OK");
 
+        Console.WriteLine("8. Testing Telegram overlay, panel widths, fallback and cancellation...");
+        Assert(!chatCache.TryGetOverlay("Telegram", hA, hFar, ovRect, out _, 2000), "Different chat blocked");
+        var changedRect = ovRect;
+        changedRect.Right += 100;
+        Assert(!chatCache.TryGetOverlay("Telegram", hA, hA, changedRect, out _, 2000), "Stale size blocked");
+        var columns = new byte[1100 * 32 * 3];
+        for (int y = 0; y < 32; y++)
+            Array.Fill(columns, (byte)36, (y * 1100 + 320) * 3, 780 * 3);
+        Assert(ScreenChatCapture.FindChatColumns(columns, 1100, 32, 3300) == (320, 1100), "No right panel");
+        for (int y = 0; y < 32; y++)
+            Array.Fill(columns, (byte)98, (y * 1100 + 820) * 3, 280 * 3);
+        Assert(ScreenChatCapture.FindChatColumns(columns, 1100, 32, 3300) == (320, 820), "Right panel");
+        var edgeItem = new OverlayBubbleItem { NormY1 = 999, NormY2 = 1000, NormX1 = 999, NormX2 = 1000 };
+        BubbleSnapper.SnapItemsToBands(new() { edgeItem }, new(), 600, 600, 0, 0, 0);
+        Assert(edgeItem.PxX + edgeItem.PxWidth <= 600, "No exception at right edge");
+        handler.Mode = "broken_vision";
+        var fallback = await engine.TranslateScreenChatAsync(sGemVis, "AAAA");
+        Assert(fallback.Ok && fallback.Engine == "groq" && fallback.Items.Count == 2, "Incomplete JSON -> Groq");
+        var callsBeforeCancel = handler.Calls.Count;
+        try
+        {
+            await engine.TranslateScreenChatAsync(sGemVis, "AAAA", new CancellationToken(true));
+            Assert(false, "Superseded chat must cancel");
+        }
+        catch (OperationCanceledException) { }
+        Assert(handler.Calls.Count == callsBeforeCancel, "No requests after cancel");
+        Console.WriteLine("   OK");
         Console.WriteLine("\nALL VISEND DESKTOP TESTS PASSED!");
         return 0;
     }

@@ -195,15 +195,15 @@ public static class BubbleSnapper
         byte canvasG,
         byte canvasB)
     {
-        if (aiItems == null || aiItems.Count == 0 || cropWidth <= 0 || cropHeight <= 0) return;
+        if (aiItems == null || aiItems.Count == 0 || cropWidth < 24 || cropHeight < 8) return;
 
         var usedBands = new HashSet<int>();
         bool defaultLightText = IsDarkBackground(canvasR, canvasG, canvasB);
 
         foreach (var item in aiItems)
         {
-            int ay1 = Math.Clamp(item.NormY1 * cropHeight / 1000, 0, cropHeight - 4);
-            int ax1 = Math.Clamp(item.NormX1 * cropWidth / 1000, 0, cropWidth - 4);
+            int ay1 = Math.Clamp(item.NormY1 * cropHeight / 1000, 0, cropHeight - 8);
+            int ax1 = Math.Clamp(item.NormX1 * cropWidth / 1000, 0, cropWidth - 24);
             int ay2 = Math.Clamp(item.NormY2 * cropHeight / 1000, ay1 + 8, cropHeight);
             int ax2 = Math.Clamp(item.NormX2 * cropWidth / 1000, ax1 + 24, cropWidth);
             int aiH = ay2 - ay1;
@@ -251,7 +251,7 @@ public static class BubbleSnapper
                 item.PxX = ax1;
                 item.PxY = ay1;
                 item.PxWidth = Math.Max(aiW, Math.Min(cropWidth - ax1 - 12, (int)(aiW * 1.35)));
-                item.PxHeight = Math.Max(22, aiH);
+                item.PxHeight = Math.Min(cropHeight - ay1, Math.Max(22, aiH));
                 item.FillR = canvasR;
                 item.FillG = canvasG;
                 item.FillB = canvasB;

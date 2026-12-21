@@ -1,4 +1,10 @@
-# ViSend Desktop v1.2
+# ViSend Desktop v1.2.2
+
+## Dịch đè trong Telegram Desktop
+- Mở cuộc trò chuyện cần dịch và để cửa sổ ở phía trước. Kiểm tra nút **Dịch đè: ON**. Nếu đang tắt, bấm **Ctrl + Alt + T** một lần.
+- Nếu tin nhắn vừa sửa vẫn còn hiện bản dịch cũ, chọn **⋯ → Dịch lại màn hình chat ngay**. Lệnh này xóa bản dịch tạm trong bộ nhớ và chụp lại vùng chat.
+- ViSend tìm đường phân cách hai bên vùng chat. Nếu không nhận ra đường phân cách, ứng dụng dùng vùng giữa cửa sổ. Để chữ dễ đọc, tránh để cửa sổ khác che đoạn chat.
+- Khi bật dịch đè, ViSend chuyển ảnh vùng chat tới Gemini hoặc Groq. Ảnh có thể chứa các nội dung khác trong vùng đó. Khi máy không hỗ trợ ẩn lớp dịch khỏi ảnh chụp, ViSend theo dõi thay đổi trên màn hình rồi ẩn bản dịch trước khi quét lại.
 
 Ứng dụng Windows chạy ngầm siêu nhẹ ở khay hệ thống (System Tray), mang tính năng **`👁 Dịch đè trực tiếp`**, **`⚡ Việt→Gửi`**, **tự động nhận diện ngôn ngữ theo từng đoạn chat**, và **`✍️ Soạn & Dịch`** lên **mọi phần mềm Desktop trên Windows** (Telegram Desktop, Discord, WhatsApp, Slack, Zalo, WeChat, Gmail, game PC...).
 

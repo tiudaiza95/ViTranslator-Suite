@@ -49,8 +49,15 @@ public partial class App : Application
     private ActiveWindowInfo _lastExternalWindow = new();
     private ulong _lastHeaderHash;
     private ulong _lastContentHash;
+    private ulong _lastDetailHash;
+    private ulong _previousSample;
+    private (ulong Content, ulong Detail)? _visibleOverlaySample;
+    private long _overlaySettlesAt;
     private Win32Interop.RECT _lastCropRect;
     private long _lastVisionScanAtMs;
+    private bool _pendingForceScan;
+    private long _lastOverlayErrorAtMs;
+    private int _overlayFailures;
     private bool _isScanningChat;
     private string _resolvedAutoLang = "auto";
     private string _detectedChatName = string.Empty;
@@ -95,7 +102,7 @@ public partial class App : Application
         _dockWindow.ToggleAutoEnterRequested += ToggleAutoEnterMode;
         _dockWindow.OpenSettingsRequested += OpenSettings;
         _dockWindow.ExplainSelectionRequested += () => _ = HandleExplainSelectionAsync();
-        _dockWindow.RescanChatRequested += () => _ = TriggerActiveChatRefreshAsync(forceRefresh: true);
+        _dockWindow.RescanChatRequested += RequestManualRefresh;
         _dockWindow.TargetLangSelected += code =>
         {
             var proc = _lastExternalWindow.ProcessName;
@@ -163,7 +170,9 @@ public partial class App : Application
         _chatScanDebounceTimer.Tick += (_, _) =>
         {
             _chatScanDebounceTimer.Stop();
-            _ = TriggerActiveChatRefreshAsync(forceRefresh: false);
+            var force = _pendingForceScan;
+            _pendingForceScan = false;
+            _ = TriggerActiveChatRefreshAsync(force);
         };
 
         _fgTrackerTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
@@ -177,7 +186,7 @@ public partial class App : Application
         if (!hasGroq && !hasGemini)
         {
             _popupWindow.ShowToast(
-                "ViSend Desktop v1.2 đã sẵn sàng!",
+                "ViSend Desktop v1.2.2 đã sẵn sàng!",
                 "Thêm Groq/Gemini Key trong ⋯ → Cài đặt để bật dịch đè & tự nhận diện ngôn ngữ.",
                 false,
                 4200);
@@ -185,7 +194,7 @@ public partial class App : Application
         else
         {
             _popupWindow.ShowToast(
-                "⚡ ViSend Desktop v1.2 đã khởi động",
+                "⚡ ViSend Desktop v1.2.2 đã khởi động",
                 "👁 Dịch đè (Ctrl+Alt+T) · ⚡ Việt→Gửi (Alt+Enter) · ✍️ Soạn & Dịch (Ctrl+Shift+Y)",
                 false,
                 3200);
@@ -253,16 +262,51 @@ public partial class App : Application
             processName.Contains(w.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
+    private void RequestManualRefresh()
+    {
+        // Let the context menu close before capturing foreground pixels.
+        InvalidateScan();
+        _overlayWindow.ClearAndHide();
+        _chatDetector.ClearOverlays();
+        QueueScan(300, force: true);
+    }
+
+    private void QueueScan(int delayMs = 750, bool force = false)
+    {
+        if (_chatScanDebounceTimer == null) return;
+        _pendingForceScan |= force;
+        _chatScanDebounceTimer.Stop();
+        _chatScanDebounceTimer.Interval = TimeSpan.FromMilliseconds(delayMs);
+        _chatScanDebounceTimer.Start();
+    }
+
+    private void InvalidateScan()
+    {
+        _pendingForceScan = false;
+        _overlayFailures = 0;
+        _chatScanDebounceTimer?.Stop();
+        _chatScanCts?.Cancel();
+    }
+
+    private void ShowTranslations(Win32Interop.RECT crop, System.Collections.Generic.List<OverlayBubbleItem> items, IntPtr hwnd)
+    {
+        _visibleOverlaySample = null;
+        _overlaySettlesAt = Environment.TickCount64 + 100;
+        _overlayWindow.RenderOverlay(crop, items, Win32Interop.GetWindowDpiScale(hwnd));
+    }
+
     private void TrackForegroundApp()
     {
         var info = Win32Interop.GetActiveWindowInfo();
         if (info.Hwnd == IntPtr.Zero)
         {
             _overlayWindow.ClearAndHide();
+            _lastContentHash = 0;
             return;
         }
 
-        var selfName = Process.GetCurrentProcess().ProcessName;
+        using var self = Process.GetCurrentProcess();
+        var selfName = self.ProcessName;
         if (string.Equals(info.ProcessName, selfName, StringComparison.OrdinalIgnoreCase))
         {
             // Keep overlay alive only if Studio/Settings temporarily focused over our chat
@@ -271,6 +315,7 @@ public partial class App : Application
                 Win32Interop.IsWindowMinimized(_lastExternalWindow.Hwnd))
             {
                 _overlayWindow.ClearAndHide();
+                _lastContentHash = 0;
             }
             return;
         }
@@ -281,7 +326,7 @@ public partial class App : Application
         if (windowChanged)
         {
             _overlayWindow.ClearAndHide();
-            _chatScanDebounceTimer?.Stop();
+            InvalidateScan();
             _lastExternalWindow = info;
             _lastHeaderHash = 0UL;
             _lastContentHash = 0UL;
@@ -295,6 +340,7 @@ public partial class App : Application
             Win32Interop.IsWindowMinimized(info.Hwnd))
         {
             _overlayWindow.ClearAndHide();
+            _lastContentHash = 0;
             if (windowChanged)
             {
                 var cfg = SettingsStore.GetEffectiveTargetLang(_settings, info.ProcessName);
@@ -305,36 +351,64 @@ public partial class App : Application
         }
 
         var configuredLang = SettingsStore.GetEffectiveTargetLang(_settings, info.ProcessName);
-        if (!ScreenChatCapture.TryCapturePaneHashes(info.Hwnd, out var headerHash, out var contentHash, out var cropRect))
+        if (!ScreenChatCapture.TryCapturePaneHashes(info.Hwnd, out var headerHash, out var contentHash, out var cropRect, out var detailHash))
         {
+            _overlayWindow.ClearAndHide();
+            _lastContentHash = 0;
             if (windowChanged) SyncAllUiState();
             return;
         }
 
         bool sizeChanged = _lastCropRect.Width > 0 &&
-                           (Math.Abs(cropRect.Width - _lastCropRect.Width) > 8 ||
-                            Math.Abs(cropRect.Height - _lastCropRect.Height) > 8);
+                           (cropRect.Width != _lastCropRect.Width || cropRect.Height != _lastCropRect.Height);
         bool moved = cropRect.Left != _lastCropRect.Left || cropRect.Top != _lastCropRect.Top;
 
-        if (!sizeChanged && moved && _overlayWindow.IsVisible)
+        if (!sizeChanged && moved)
         {
             _overlayWindow.UpdateWindowPosition(cropRect, Win32Interop.GetWindowDpiScale(info.Hwnd));
             _lastCropRect = cropRect;
         }
 
-        bool headerChanged = _lastHeaderHash == 0UL || ScreenChatCapture.HammingDistance(_lastHeaderHash, headerHash) > 4;
-        bool contentChanged = _lastContentHash == 0UL || ScreenChatCapture.HammingDistance(_lastContentHash, contentHash) > 3;
+        bool headerChanged = _lastHeaderHash != headerHash;
+        // Some WPF layered windows cannot use WDA_EXCLUDEFROMCAPTURE. Compare
+        // the composed desktop against itself until it changes. Then hide the
+        // translation and wait for clean pixels before any cache lookup or API call.
+        if (_overlayWindow.IsVisible && !_overlayWindow.ExcludeFromCaptureSupported)
+        {
+            if (!headerChanged && !sizeChanged && !windowChanged && !moved && _lastContentHash != 0)
+            {
+                if (Environment.TickCount64 < _overlaySettlesAt) return;
+                _visibleOverlaySample ??= (contentHash, detailHash);
+                var sample = _visibleOverlaySample.Value;
+                bool changed = ScreenChatCapture.HammingDistance(sample.Content, contentHash) > 3 ||
+                               (detailHash != sample.Detail && detailHash == _previousSample);
+                _previousSample = detailHash;
+                if (!changed) return;
+            }
+            _overlayWindow.ClearAndHide();
+            _lastContentHash = 0;
+            return;
+        }
+
+        // Require two identical detail samples so an animated emoji cannot continually restart scans.
+        bool stableEdit = detailHash != _lastDetailHash && detailHash == _previousSample;
+        _previousSample = detailHash;
+        bool contentChanged = stableEdit || _lastContentHash == 0UL ||
+                              ScreenChatCapture.HammingDistance(_lastContentHash, contentHash) > 3;
 
         if (windowChanged || headerChanged || contentChanged || sizeChanged)
         {
+            bool keepManualRequest = _pendingForceScan && !windowChanged;
+            InvalidateScan();
             // Immediately clear stale overlay on scroll / switch / resize
             _overlayWindow.ClearAndHide();
             _lastHeaderHash = headerHash;
             _lastContentHash = contentHash;
+            _lastDetailHash = detailHash;
             _lastCropRect = cropRect;
 
             // 1. Check overlay cache (0 API calls!)
-            if (_chatDetector.TryGetOverlay(info.ProcessName, contentHash, out var cachedOverlay) && cachedOverlay != null)
+            if (_chatDetector.TryGetOverlay(info.ProcessName, contentHash ^ detailHash, headerHash, cropRect, out var cachedOverlay) && cachedOverlay != null)
             {
                 _chatScanDebounceTimer?.Stop();
                 if (!string.IsNullOrWhiteSpace(cachedOverlay.Result.DetectedLang) &&
@@ -347,11 +421,9 @@ public partial class App : Application
                 SyncAllUiState();
 
                 if (_settings.LiveOverlayEnabled && _settings.Enabled &&
-                    cachedOverlay.Result.DetectedLang != "vi" &&
-                    cachedOverlay.Result.Items.Count > 0 &&
-                    !sizeChanged)
+                    cachedOverlay.Result.Items.Count > 0)
                 {
-                    _overlayWindow.RenderOverlay(cropRect, cachedOverlay.Result.Items, Win32Interop.GetWindowDpiScale(info.Hwnd));
+                    ShowTranslations(cropRect, cachedOverlay.Result.Items, info.Hwnd);
                 }
                 return;
             }
@@ -374,11 +446,10 @@ public partial class App : Application
             SyncAllUiState();
 
             // 3. Schedule debounced Vision call (live overlay if enabled, else language detect only)
-            if ((_settings.LiveOverlayEnabled && _settings.AutoOverlayOnChatSwitch) ||
+            if (keepManualRequest || (_settings.LiveOverlayEnabled && _settings.AutoOverlayOnChatSwitch) ||
                 (configuredLang == "auto" && _settings.AutoDetectOnChatSwitch))
             {
-                _chatScanDebounceTimer?.Stop();
-                _chatScanDebounceTimer?.Start();
+                QueueScan(force: keepManualRequest);
             }
         }
     }
@@ -394,7 +465,7 @@ public partial class App : Application
 
     private async Task TriggerLiveOverlayTranslateAsync(bool forceRefresh)
     {
-        if (!_settings.Enabled || _isScanningChat) return;
+        if (!_settings.Enabled || !_settings.LiveOverlayEnabled) return;
         var win = _lastExternalWindow;
         if (win.Hwnd == IntPtr.Zero || string.IsNullOrWhiteSpace(win.ProcessName)) return;
         if (!Win32Interop.IsWindowVisible(win.Hwnd) || Win32Interop.IsWindowMinimized(win.Hwnd)) return;
@@ -411,9 +482,21 @@ public partial class App : Application
         }
 
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (!forceRefresh && now - _lastVisionScanAtMs < 2500) return;
-
-        _chatScanCts?.Cancel();
+        // Always retain the latest request while the previous call unwinds or cools down.
+        if (Win32Interop.GetForegroundWindow() != win.Hwnd)
+        {
+            _lastContentHash = 0;
+            return;
+        }
+        var remaining = 2500 - (now - _lastVisionScanAtMs);
+        if (_isScanningChat || (!forceRefresh && remaining > 0))
+        {
+            QueueScan(_isScanningChat ? 250 : (int)Math.Min(2500, remaining), forceRefresh);
+            return;
+        }
+        _chatScanDebounceTimer?.Stop();
+        _pendingForceScan = false;
+        _chatScanCts?.Dispose();
         _chatScanCts = new CancellationTokenSource();
         var ct = _chatScanCts.Token;
 
@@ -426,30 +509,45 @@ public partial class App : Application
             if (!_overlayWindow.ExcludeFromCaptureSupported && _overlayWindow.IsVisible)
             {
                 _overlayWindow.Hide();
-                await Task.Delay(30, ct);
+                await Task.Delay(80, ct);
             }
 
+            if (Win32Interop.GetForegroundWindow() != win.Hwnd) return;
             var pane = ScreenChatCapture.CaptureChatPaneForOverlay(win.Hwnd);
             if (pane == null || string.IsNullOrWhiteSpace(pane.JpegBase64))
             {
+                ReportOverlayFailure("Hãy mở cửa sổ chat và để vùng tin nhắn hiện trên màn hình.", forceRefresh);
                 return;
             }
 
             _lastHeaderHash = pane.HeaderHash;
             _lastContentHash = pane.ContentHash;
+            _lastDetailHash = pane.DetailHash;
             _lastCropRect = pane.CropScreenRect;
 
             var res = await _engine.TranslateScreenChatAsync(_settings, pane.JpegBase64, ct);
-            if (ct.IsCancellationRequested) return;
-
-            if (!res.Ok)
+            if (ct.IsCancellationRequested || _lastExternalWindow.Hwnd != win.Hwnd) return;
+            if (Win32Interop.GetForegroundWindow() != win.Hwnd)
             {
-                if (forceRefresh)
-                {
-                    _popupWindow.ShowToast("❌ Không dịch đè được", res.Error, true, 2600);
-                }
+                _lastContentHash = 0;
                 return;
             }
+
+            // Verify against live pixels even when the dispatcher timer has not fired yet.
+            if (!ScreenChatCapture.TryCapturePaneHashes(win.Hwnd, out var hdr, out var body, out var bounds) ||
+                hdr != pane.HeaderHash || ScreenChatCapture.HammingDistance(body, pane.ContentHash) > 3 ||
+                bounds.Width != pane.Width || bounds.Height != pane.Height)
+            {
+                _lastContentHash = 0;
+                return;
+            }
+            if (!res.Ok)
+            {
+                ReportOverlayFailure(res.Error?.StartsWith("AI ") == true || res.Error?.StartsWith("Hãy kiểm tra") == true
+                    ? res.Error : "Kiểm tra kết nối hoặc API, rồi chọn Dịch lại màn hình chat ngay.", forceRefresh);
+                return;
+            }
+            _overlayFailures = 0;
 
             if (!string.IsNullOrWhiteSpace(res.DetectedLang) && res.DetectedLang != "auto")
             {
@@ -459,9 +557,8 @@ public partial class App : Application
                 _chatDetector.Record(win.ProcessName, pane.HeaderHash, res.DetectedLang, res.ChatName, res.LastIncoming, 0.92);
             }
 
-            if (res.DetectedLang == "vi" || res.Items.Count == 0)
+            if (res.Items.Count == 0)
             {
-                _chatDetector.RecordOverlay(win.ProcessName, pane.HeaderHash, pane.ContentHash, res, pane.CropScreenRect);
                 _overlayWindow.ClearAndHide();
                 if (forceRefresh)
                 {
@@ -481,18 +578,10 @@ public partial class App : Application
                 pane.CanvasG,
                 pane.CanvasB);
 
-            _chatDetector.RecordOverlay(win.ProcessName, pane.HeaderHash, pane.ContentHash, res, pane.CropScreenRect);
+            _chatDetector.RecordOverlay(win.ProcessName, pane.HeaderHash, pane.ContentHash ^ pane.DetailHash, res, pane.CropScreenRect);
 
-            // Guard against stale renders if user already switched away or scrolled during API call
-            var curFg = Win32Interop.GetActiveWindowInfo();
-            bool stillActive = curFg.Hwnd == win.Hwnd ||
-                               string.Equals(curFg.ProcessName, Process.GetCurrentProcess().ProcessName, StringComparison.OrdinalIgnoreCase);
-            bool sameContent = ScreenChatCapture.HammingDistance(_lastContentHash, pane.ContentHash) <= 3;
-
-            if (_settings.LiveOverlayEnabled && stillActive && sameContent)
-            {
-                _overlayWindow.RenderOverlay(pane.CropScreenRect, res.Items, Win32Interop.GetWindowDpiScale(win.Hwnd));
-            }
+            if (_settings.LiveOverlayEnabled && _settings.Enabled)
+                ShowTranslations(bounds, res.Items, win.Hwnd);
         }
         catch (OperationCanceledException)
         {
@@ -502,6 +591,21 @@ public partial class App : Application
         {
             _isScanningChat = false;
             SyncAllUiState();
+        }
+    }
+
+    private void ReportOverlayFailure(string message, bool forceRefresh)
+    {
+        if (++_overlayFailures == 1 && !forceRefresh)
+        {
+            QueueScan(3500);
+            return;
+        }
+        var now = Environment.TickCount64;
+        if (forceRefresh || _lastOverlayErrorAtMs == 0 || now - _lastOverlayErrorAtMs >= 60000)
+        {
+            _lastOverlayErrorAtMs = now;
+            _popupWindow.ShowToast("Không dịch đè được", message, true, 3500);
         }
     }
 
@@ -561,8 +665,7 @@ public partial class App : Application
 
         if (!_settings.LiveOverlayEnabled)
         {
-            _chatScanDebounceTimer?.Stop();
-            _chatScanCts?.Cancel();
+            InvalidateScan();
             _overlayWindow.ClearAndHide();
             _popupWindow.ShowToast("👁 Dịch đè màn hình: ĐÃ TẮT", "Bấm Ctrl+Alt+T để bật lại bất cứ lúc nào.", false, 1800);
         }
@@ -669,6 +772,9 @@ public partial class App : Application
             {
                 _settings = updated;
                 _studioWindow.SyncFromSettings(updated);
+                InvalidateScan();
+                _lastContentHash = 0;
+                _chatDetector.ClearOverlays();
                 if (!updated.LiveOverlayEnabled) _overlayWindow.ClearAndHide();
                 if (updated.ShowFloatingDock) _dockWindow.Show();
                 else _dockWindow.Hide();
@@ -939,7 +1045,7 @@ public partial class App : Application
         });
         menu.Items.Add(_dockMenuItem);
 
-        menu.Items.Add("🔄 Dịch lại màn hình chat ngay", null, (_, _) => Dispatcher.Invoke(() => _ = TriggerActiveChatRefreshAsync(forceRefresh: true)));
+        menu.Items.Add("🔄 Dịch lại màn hình chat ngay", null, (_, _) => Dispatcher.Invoke(RequestManualRefresh));
         menu.Items.Add("🖥️ Tạo biểu tượng ngoài Desktop", null, (_, _) => Dispatcher.Invoke(() =>
         {
             var (ok, info) = ShortcutHelper.CreateDesktopShortcut();
@@ -953,7 +1059,7 @@ public partial class App : Application
         _trayIcon = new WinForms.NotifyIcon
         {
             Icon = _trayDrawingIcon,
-            Text = "ViSend Desktop v1.2 · Dịch đè + Việt→Gửi",
+            Text = "ViSend Desktop v1.2.2 · Dịch đè + Việt→Gửi",
             ContextMenuStrip = menu,
             Visible = true
         };

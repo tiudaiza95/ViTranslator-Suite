@@ -185,6 +185,8 @@ public sealed class ChatContextDetector
     public bool TryGetOverlay(
         string? processName,
         ulong contentHash,
+        ulong headerHash,
+        Win32Interop.RECT cropRect,
         out CachedOverlayEntry? entry,
         long? nowMs = null)
     {
@@ -201,6 +203,7 @@ public sealed class ChatContextDetector
             foreach (var e in _overlays)
             {
                 if (!e.ProcessName.Equals(processName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!MatchesPane(e, headerHash, cropRect)) continue;
                 int dist = ScreenChatCapture.HammingDistance(e.ContentHash, contentHash);
                 if (dist <= MaxOverlayHammingDistance && dist < bestDist)
                 {
@@ -217,6 +220,9 @@ public sealed class ChatContextDetector
         return false;
     }
 
+    private static bool MatchesPane(CachedOverlayEntry entry, ulong headerHash, Win32Interop.RECT crop) =>
+        entry.HeaderHash == headerHash && entry.CropRect.Width == crop.Width && entry.CropRect.Height == crop.Height;
+
     public void RecordOverlay(
         string? processName,
         ulong headerHash,
@@ -232,6 +238,7 @@ public sealed class ChatContextDetector
         {
             var existing = _overlays.FirstOrDefault(e =>
                 e.ProcessName.Equals(processName, StringComparison.OrdinalIgnoreCase) &&
+                MatchesPane(e, headerHash, cropRect) &&
                 ScreenChatCapture.HammingDistance(e.ContentHash, contentHash) <= MaxOverlayHammingDistance);
 
             if (existing != null)
