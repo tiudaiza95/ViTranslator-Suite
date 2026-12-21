@@ -79,6 +79,7 @@ public partial class SettingsWindow : Window
         SelectByTag(DefaultPronounCombo, s.DefaultPronoun);
 
         FallbackGoogleCheck.IsChecked = s.FallbackToGoogle;
+        LiveOverlayCheck.IsChecked = s.LiveOverlayEnabled;
         AutoDetectChatCheck.IsChecked = s.AutoDetectOnChatSwitch;
         SyncClipboardLangCheck.IsChecked = s.SyncLangFromClipboard;
         AutoSendAltEnterCheck.IsChecked = s.AutoSendOnAltEnter;
@@ -198,6 +199,8 @@ public partial class SettingsWindow : Window
         _settings.DefaultPronoun = (DefaultPronounCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
 
         _settings.FallbackToGoogle = FallbackGoogleCheck.IsChecked == true;
+        _settings.LiveOverlayEnabled = LiveOverlayCheck.IsChecked == true;
+        _settings.AutoOverlayOnChatSwitch = LiveOverlayCheck.IsChecked == true;
         _settings.AutoDetectOnChatSwitch = AutoDetectChatCheck.IsChecked == true;
         _settings.SyncLangFromClipboard = SyncClipboardLangCheck.IsChecked == true;
         _settings.AutoSendOnAltEnter = AutoSendAltEnterCheck.IsChecked == true;

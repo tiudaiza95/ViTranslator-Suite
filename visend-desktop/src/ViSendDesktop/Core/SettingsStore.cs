@@ -75,7 +75,12 @@ public sealed class SettingsStore
                         }
                         loaded.AutoDetectOnChatSwitch = true;
                         loaded.SyncLangFromClipboard = true;
-                        loaded.SettingsSchemaVersion = 2;
+                    }
+                    if (diskSchemaVersion < 3)
+                    {
+                        loaded.LiveOverlayEnabled = true;
+                        loaded.AutoOverlayOnChatSwitch = true;
+                        loaded.SettingsSchemaVersion = 3;
                     }
                     return loaded;
                 }

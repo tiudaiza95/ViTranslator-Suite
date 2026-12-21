@@ -84,6 +84,20 @@ internal static class Program
                             warning = ""
                         });
                     }
+                    if (body.Contains("every foreign chat message bubble"))
+                    {
+                        return GroqJson(new
+                        {
+                            lang = "zh-CN",
+                            chatName = "星驰管家",
+                            lastIncoming = "你好，欢迎加入群组！",
+                            items = new[]
+                            {
+                                new { box = new[] { 718, 35, 788, 565 }, vi = "Vui lòng tham gia nhóm trước.", isButton = false },
+                                new { box = new[] { 788, 35, 838, 565 }, vi = "Nhấn để tham gia nhóm", isButton = true }
+                            }
+                        });
+                    }
                     if (body.Contains("Detect the language") || body.Contains("Identify the partner"))
                     {
                         return GroqJson(new
@@ -169,7 +183,18 @@ internal static class Program
 
                 if (body.Contains("inlineData"))
                 {
-                    var gemPayload = body.Contains("Identify the partner")
+                    var gemPayload = body.Contains("every foreign chat message bubble")
+                        ? JsonSerializer.Serialize(new
+                        {
+                            lang = "zh-CN",
+                            chatName = "星驰管家",
+                            lastIncoming = "你好，欢迎加入群组！",
+                            items = new[]
+                            {
+                                new { box = new[] { 718, 35, 788, 565 }, vi = "Vui lòng tham gia nhóm (Gemini).", isButton = false }
+                            }
+                        })
+                        : body.Contains("Identify the partner")
                         ? JsonSerializer.Serialize(new
                         {
                             lang = "zh-CN",
@@ -351,11 +376,17 @@ internal static class Program
             Assert(SettingsStore.GetEffectivePronoun(reloaded, "Telegram") == "anh_em", "Per-app pronoun persisted");
             Assert(reloaded.RecentHistory.Count == 1 && reloaded.RecentHistory[0].Foreign == "你好", "History persisted");
 
-            // Schema v1 -> v2 migration test
+            // Schema v1 -> v3 migration test
             File.WriteAllText(tempFile, "{\"DefaultTargetLang\":\"en\",\"AppProfiles\":{}}");
             var migrated = store.Load();
-            Assert(migrated.SettingsSchemaVersion == 2 && migrated.DefaultTargetLang == "auto" &&
-                   migrated.AutoDetectOnChatSwitch && migrated.SyncLangFromClipboard, "v1 -> v2 migration");
+            Assert(migrated.SettingsSchemaVersion == 3 && migrated.DefaultTargetLang == "auto" &&
+                   migrated.AutoDetectOnChatSwitch && migrated.SyncLangFromClipboard &&
+                   migrated.LiveOverlayEnabled && migrated.AutoOverlayOnChatSwitch, "v1 -> v3 migration");
+
+            // Schema v2 -> v3 migration test
+            File.WriteAllText(tempFile, "{\"SettingsSchemaVersion\":2,\"DefaultTargetLang\":\"auto\",\"AppProfiles\":{}}");
+            var migratedV2 = store.Load();
+            Assert(migratedV2.SettingsSchemaVersion == 3 && migratedV2.LiveOverlayEnabled && migratedV2.AutoOverlayOnChatSwitch, "v2 -> v3 migration");
         }
         finally
         {
@@ -418,6 +449,69 @@ internal static class Program
         Assert(File.Exists(icoPath), "visend.ico exists at " + icoPath);
         var icoBytes = File.ReadAllBytes(icoPath);
         Assert(icoBytes.Length > 1000 && icoBytes[0] == 0x00 && icoBytes[1] == 0x00 && icoBytes[2] == 0x01 && icoBytes[3] == 0x00, "Valid ICO header");
+        Console.WriteLine("   OK");
+
+        Console.WriteLine("7. Testing BubbleSnapper pixel-exact snapping, TranslateScreenChatAsync & overlay cache...");
+        // Synthetic dark-theme BGR24 image (300x300, canvas RGB=15,23,34) with 2 bubbles
+        int sw = 300, sh = 300, stride = sw * 3;
+        var darkBuf = new byte[sh * stride];
+        for (int y = 0; y < sh; y++)
+            for (int x = 0; x < sw; x++)
+            {
+                int i = y * stride + x * 3;
+                darkBuf[i] = 34; darkBuf[i + 1] = 23; darkBuf[i + 2] = 15; // BGR
+            }
+        void FillRectBgr(byte[] buf, int x0, int y0, int x1, int y1, byte r, byte g, byte b)
+        {
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    int i = y * stride + x * 3;
+                    buf[i] = b; buf[i + 1] = g; buf[i + 2] = r;
+                }
+        }
+        FillRectBgr(darkBuf, 14, 140, 260, 185, 25, 38, 51);  // Dark chat bubble 1
+        FillRectBgr(darkBuf, 14, 195, 260, 225, 30, 44, 57);  // Dark bot button 2
+
+        var darkDet = BubbleSnapper.DetectBands(darkBuf, sw, sh, stride, headerSkipY: 40);
+        Assert(darkDet.Bands.Count == 2, $"Expected 2 dark bubbles, got {darkDet.Bands.Count}");
+        Assert(darkDet.Bands[0].IsLightText && darkDet.Bands[0].FillR == 25 && darkDet.Bands[0].FillG == 38 && darkDet.Bands[0].FillB == 51, "Dark bubble fill & contrast");
+
+        // Snap underestimated AI xmax=565 (169px) directly to full detected bubble width (246px)
+        var snapItems = new List<OverlayBubbleItem>
+        {
+            new() { NormY1 = 475, NormX1 = 50, NormY2 = 605, NormX2 = 565, TranslatedVi = "Xin chào nhóm!" },
+            new() { NormY1 = 655, NormX1 = 50, NormY2 = 740, NormX2 = 565, TranslatedVi = "Tham gia ngay", IsButton = true }
+        };
+        BubbleSnapper.SnapItemsToBands(snapItems, darkDet.Bands, sw, sh, darkDet.CanvasR, darkDet.CanvasG, darkDet.CanvasB);
+        Assert(snapItems[0].PxWidth >= 240 && snapItems[0].UseLightText && snapItems[0].FillR == 25, "Snapped bubble 1 to exact pixel bounds");
+        Assert(snapItems[1].PxWidth >= 240 && snapItems[1].FillR == 30, "Snapped button 2 to exact pixel bounds");
+
+        // Light-mode canvas test (white canvas + pale green bubble -> dark text)
+        var lightBuf = new byte[sh * stride];
+        for (int y = 0; y < sh; y++)
+            for (int x = 0; x < sw; x++)
+            {
+                int i = y * stride + x * 3;
+                lightBuf[i] = 250; lightBuf[i + 1] = 250; lightBuf[i + 2] = 250;
+            }
+        FillRectBgr(lightBuf, 16, 150, 250, 195, 220, 240, 210);
+        var lightDet = BubbleSnapper.DetectBands(lightBuf, sw, sh, stride, headerSkipY: 40);
+        Assert(lightDet.Bands.Count == 1 && !lightDet.Bands[0].IsLightText, "Light bubble uses dark text");
+
+        // TranslateScreenChatAsync tests (Gemini preferred + Groq fallback)
+        handler.Mode = "ok";
+        var gemOv = await engine.TranslateScreenChatAsync(sGemVis, "AAAA");
+        Assert(gemOv.Ok && gemOv.Engine == "gemini" && gemOv.DetectedLang == "zh-CN" && gemOv.Items.Count == 1, "Gemini TranslateScreenChatAsync");
+
+        var groqOv = await engine.TranslateScreenChatAsync(sGroqVis, "AAAA");
+        Assert(groqOv.Ok && groqOv.Engine == "groq" && groqOv.Items.Count == 2 && groqOv.Items[1].IsButton, "Groq TranslateScreenChatAsync");
+
+        // Overlay cache hit (dist <= 3) & miss (dist > 3)
+        var ovRect = new Win32Interop.RECT { Left = 100, Top = 100, Right = 600, Bottom = 800 };
+        chatCache.RecordOverlay("Telegram", hA, hA, groqOv, ovRect, nowMs: 1000);
+        Assert(chatCache.TryGetOverlay("Telegram", hB, out var ovHit, nowMs: 2000) && ovHit!.Result.Items.Count == 2, "Overlay cache hit (dist 1)");
+        Assert(!chatCache.TryGetOverlay("Telegram", hFar, out _, nowMs: 2000), "Overlay cache miss (dist 64)");
         Console.WriteLine("   OK");
 
         Console.WriteLine("\nALL VISEND DESKTOP TESTS PASSED!");

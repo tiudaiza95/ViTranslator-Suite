@@ -1,8 +1,11 @@
-# ViSend Desktop v1.1
+# ViSend Desktop v1.2
 
-Ứng dụng Windows chạy ngầm siêu nhẹ ở khay hệ thống (System Tray), mang tính năng **`⚡ Việt→Gửi`**, **tự động nhận diện ngôn ngữ theo từng đoạn chat**, và **`✍️ Soạn & Dịch`** lên **mọi phần mềm Desktop trên Windows** (Telegram Desktop, Discord, WhatsApp, Slack, Zalo, WeChat, Gmail, game PC...).
+Ứng dụng Windows chạy ngầm siêu nhẹ ở khay hệ thống (System Tray), mang tính năng **`👁 Dịch đè trực tiếp`**, **`⚡ Việt→Gửi`**, **tự động nhận diện ngôn ngữ theo từng đoạn chat**, và **`✍️ Soạn & Dịch`** lên **mọi phần mềm Desktop trên Windows** (Telegram Desktop, Discord, WhatsApp, Slack, Zalo, WeChat, Gmail, game PC...).
 
 ## Tính năng chính
+- **`👁 Dịch đè trực tiếp lên tin nhắn (`Ctrl + Alt + T`)`**:
+  - Vẽ bản dịch tiếng Việt **trực tiếp đè lên từng bong bóng tin nhắn & nút bấm Bot ngoại ngữ** trên **Telegram Desktop (Qt6), Discord, WhatsApp, Slack, WeChat...** — **click xuyên qua 100% (`WS_EX_TRANSPARENT`)**, tự khớp màu nền tối/sáng, **không tự chụp lại chính mình (`WDA_EXCLUDEFROMCAPTURE`)**, tự ẩn tức thì khi cuộn/đổi app và khôi phục trong **1ms (0 lượt API)** nhờ cache hash!
+  - Thuật toán **Pixel-Exact Bubble Snapping** (`BubbleSnapper`) tự đo viền thực tế của từng khung tin nhắn để căn chữ tiếng Việt vừa khít, không bị lệch hay tràn dòng.
 - **Tự động nhận diện ngôn ngữ theo đoạn chat (`AUTO · ZH / EN / JA / ...`)**:
   - Hỗ trợ cả **Telegram Desktop (Qt6)** (nơi UI Automation không đọc được chữ) bằng **Vision AI (`Gemini Flash Lite` / `Groq qwen/qwen3.8-27b`)** trên vùng tin nhắn trung tâm kết hợp **cache theo hash tiêu đề chat** (lần sau chuyển lại chat cũ tốn **0 lượt API**).
   - Hỗ trợ đọc **UI Automation** (0 lượt API) cho các app Electron/WinUI (Discord, Slack...).
@@ -23,6 +26,7 @@
 | `Ctrl + Shift + Enter` | Dịch & dán đè vào ô chat (CHƯA nhấn Enter, để kiểm tra lại) |
 | `Ctrl + Shift + Y` | Bật / Tắt bảng **`✍️ Soạn & Dịch`** |
 | `Ctrl + Shift + Q` | Dịch & giải thích tiếng lóng của đoạn văn bản đang bôi đen |
+| `Ctrl + Alt + T` | Bật / Tắt **`👁 Dịch đè`** trực tiếp lên tin nhắn ngoại ngữ trên app chat |
 | `Ctrl + Alt + V` | Bật / Tắt nhanh chế độ **Auto-Enter** trên app chat |
 
 ## Build & Chạy từ mã nguồn (.NET 8 Windows)

@@ -4,12 +4,28 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Automation;
+using ViSendDesktop.Core;
 using Drawing = System.Drawing;
 using Imaging = System.Drawing.Imaging;
 
 namespace ViSendDesktop.Native;
+
+public sealed class CapturedChatPane
+{
+    public Win32Interop.RECT CropScreenRect { get; set; }
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public ulong HeaderHash { get; set; }
+    public ulong ContentHash { get; set; }
+    public string JpegBase64 { get; set; } = string.Empty;
+    public List<DetectedBubbleBand> Bands { get; set; } = new();
+    public byte CanvasR { get; set; } = 15;
+    public byte CanvasG { get; set; } = 23;
+    public byte CanvasB { get; set; } = 34;
+}
 
 public static class ScreenChatCapture
 {
@@ -34,50 +50,78 @@ public static class ScreenChatCapture
 
     public static int HammingDistance(ulong a, ulong b) => BitOperations.PopCount(a ^ b);
 
-    public static bool TryCaptureHeaderHash(IntPtr hwnd, out ulong hash)
+    public static bool TryGetChatPaneCropRect(IntPtr hwnd, out Win32Interop.RECT cropRect)
     {
-        hash = 0UL;
+        cropRect = default;
         if (!Win32Interop.TryGetWindowBounds(hwnd, out var rect)) return false;
 
         int w = rect.Width;
         int h = rect.Height;
-        if (w < 260 || h < 180) return false;
+        if (w < 260 || h < 200) return false;
 
-        // Crop header area of the active chat pane (skipping sidebar when window is wide)
-        int cropX = rect.Left + (w >= 680 ? (int)(w * 0.27) : (int)(w * 0.08));
-        int cropRight = rect.Left + (w >= 680 ? (int)(w * 0.61) : (int)(w * 0.85));
-        int cropW = Math.Max(48, cropRight - cropX);
-        int cropY = rect.Top + 34;
-        int cropH = Math.Min(48, Math.Max(24, h - 80));
+        int leftOffset;
+        int rightOffset;
+        if (w >= 960)
+        {
+            // Wide chat app with sidebar + optional right profile panel (Telegram Desktop)
+            leftOffset = (int)(w * 0.255);
+            rightOffset = (int)(w * 0.745);
+        }
+        else if (w >= 640)
+        {
+            leftOffset = (int)(w * 0.265);
+            rightOffset = (int)(w * 0.975);
+        }
+        else
+        {
+            leftOffset = (int)(w * 0.04);
+            rightOffset = (int)(w * 0.96);
+        }
 
+        int top = rect.Top + 32;
+        int bottom = rect.Bottom - 54;
+        if (rightOffset - leftOffset < 160 || bottom - top < 140) return false;
+
+        cropRect = new Win32Interop.RECT
+        {
+            Left = rect.Left + leftOffset,
+            Top = top,
+            Right = rect.Left + rightOffset,
+            Bottom = bottom
+        };
+        return true;
+    }
+
+    public static bool TryCaptureHeaderHash(IntPtr hwnd, out ulong hash)
+    {
+        return TryCapturePaneHashes(hwnd, out hash, out _, out _);
+    }
+
+    public static bool TryCapturePaneHashes(
+        IntPtr hwnd,
+        out ulong headerHash,
+        out ulong contentHash,
+        out Win32Interop.RECT cropScreenRect)
+    {
+        headerHash = 0UL;
+        contentHash = 0UL;
+        if (!TryGetChatPaneCropRect(hwnd, out cropScreenRect)) return false;
+
+        int cropW = cropScreenRect.Width;
+        int cropH = cropScreenRect.Height;
         try
         {
-            using var full = new Drawing.Bitmap(cropW, cropH, Imaging.PixelFormat.Format24bppRgb);
-            using (var g = Drawing.Graphics.FromImage(full))
+            using var paneBmp = new Drawing.Bitmap(cropW, cropH, Imaging.PixelFormat.Format24bppRgb);
+            using (var g = Drawing.Graphics.FromImage(paneBmp))
             {
-                g.CopyFromScreen(cropX, cropY, 0, 0, new Drawing.Size(cropW, cropH), Drawing.CopyPixelOperation.SourceCopy);
+                g.CopyFromScreen(cropScreenRect.Left, cropScreenRect.Top, 0, 0,
+                    new Drawing.Size(cropW, cropH), Drawing.CopyPixelOperation.SourceCopy);
             }
 
-            using var tiny = new Drawing.Bitmap(16, 4, Imaging.PixelFormat.Format24bppRgb);
-            using (var g2 = Drawing.Graphics.FromImage(tiny))
-            {
-                g2.InterpolationMode = Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
-                g2.DrawImage(full, new Drawing.Rectangle(0, 0, 16, 4));
-            }
-
-            var gray = new byte[64];
-            int idx = 0;
-            for (int y = 0; y < 4; y++)
-            {
-                for (int x = 0; x < 16; x++)
-                {
-                    var c = tiny.GetPixel(x, y);
-                    gray[idx++] = (byte)((c.R * 299 + c.G * 587 + c.B * 114) / 1000);
-                }
-            }
-
-            hash = ComputePerceptualHash(gray);
-            return hash != 0UL;
+            int hdrH = Math.Min(48, Math.Max(24, cropH / 6));
+            headerHash = ComputeRegionHash(paneBmp, new Drawing.Rectangle(0, 0, cropW, hdrH));
+            contentHash = ComputeRegionHash(paneBmp, new Drawing.Rectangle(0, hdrH, cropW, Math.Max(24, cropH - hdrH)));
+            return headerHash != 0UL || contentHash != 0UL;
         }
         catch
         {
@@ -85,72 +129,61 @@ public static class ScreenChatCapture
         }
     }
 
-    public static string? CaptureChatPaneJpegBase64(IntPtr hwnd, int maxDim = 640, long jpegQuality = 65L)
+    public static CapturedChatPane? CaptureChatPaneForOverlay(
+        IntPtr hwnd,
+        int maxDim = 720,
+        long jpegQuality = 72L)
     {
-        if (!Win32Interop.TryGetWindowBounds(hwnd, out var rect)) return null;
+        if (!TryGetChatPaneCropRect(hwnd, out var cropRect)) return null;
 
-        int w = rect.Width;
-        int h = rect.Height;
-        if (w < 240 || h < 200) return null;
-
-        int leftFrac;
-        int rightFrac;
-        if (w >= 960)
-        {
-            // Wide chat app with sidebar + optional right profile panel (like Telegram Desktop)
-            leftFrac = (int)(w * 0.25);
-            rightFrac = (int)(w * 0.75);
-        }
-        else if (w >= 640)
-        {
-            leftFrac = (int)(w * 0.26);
-            rightFrac = (int)(w * 0.97);
-        }
-        else
-        {
-            leftFrac = (int)(w * 0.04);
-            rightFrac = (int)(w * 0.96);
-        }
-
-        int cropX = rect.Left + leftFrac;
-        int cropW = Math.Max(160, rightFrac - leftFrac);
-        int cropY = rect.Top + 32;
-        int cropH = Math.Max(140, h - 86);
-
+        int cropW = cropRect.Width;
+        int cropH = cropRect.Height;
         try
         {
             using var raw = new Drawing.Bitmap(cropW, cropH, Imaging.PixelFormat.Format24bppRgb);
             using (var g = Drawing.Graphics.FromImage(raw))
             {
-                g.CopyFromScreen(cropX, cropY, 0, 0, new Drawing.Size(cropW, cropH), Drawing.CopyPixelOperation.SourceCopy);
+                g.CopyFromScreen(cropRect.Left, cropRect.Top, 0, 0,
+                    new Drawing.Size(cropW, cropH), Drawing.CopyPixelOperation.SourceCopy);
             }
 
-            double scale = Math.Min(1.0, (double)maxDim / Math.Max(cropW, cropH));
-            int outW = Math.Max(64, (int)Math.Round(cropW * scale));
-            int outH = Math.Max(64, (int)Math.Round(cropH * scale));
+            int hdrH = Math.Min(48, Math.Max(24, cropH / 6));
+            ulong headerHash = ComputeRegionHash(raw, new Drawing.Rectangle(0, 0, cropW, hdrH));
+            ulong contentHash = ComputeRegionHash(raw, new Drawing.Rectangle(0, hdrH, cropW, Math.Max(24, cropH - hdrH)));
 
-            using var scaled = new Drawing.Bitmap(outW, outH, Imaging.PixelFormat.Format24bppRgb);
-            using (var g2 = Drawing.Graphics.FromImage(scaled))
+            // Fast safe managed LockBits copy for pixel-exact bubble snapping
+            var bd = raw.LockBits(
+                new Drawing.Rectangle(0, 0, cropW, cropH),
+                Imaging.ImageLockMode.ReadOnly,
+                Imaging.PixelFormat.Format24bppRgb);
+            BubbleDetectionResult detection;
+            try
             {
-                g2.InterpolationMode = Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g2.DrawImage(raw, new Drawing.Rectangle(0, 0, outW, outH));
+                int stride = bd.Stride;
+                int bytesLen = Math.Abs(stride) * cropH;
+                var bgr = new byte[bytesLen];
+                Marshal.Copy(bd.Scan0, bgr, 0, bytesLen);
+                detection = BubbleSnapper.DetectBands(bgr, cropW, cropH, Math.Abs(stride), headerSkipY: Math.Min(54, hdrH + 6));
+            }
+            finally
+            {
+                raw.UnlockBits(bd);
             }
 
-            var jpgCodec = Imaging.ImageCodecInfo.GetImageEncoders()
-                .FirstOrDefault(c => c.FormatID == Imaging.ImageFormat.Jpeg.Guid);
-            using var ms = new MemoryStream();
-            if (jpgCodec != null)
+            string jpegB64 = EncodeScaledJpegBase64(raw, maxDim, jpegQuality);
+            return new CapturedChatPane
             {
-                using var ep = new Imaging.EncoderParameters(1);
-                ep.Param[0] = new Imaging.EncoderParameter(Imaging.Encoder.Quality, jpegQuality);
-                scaled.Save(ms, jpgCodec, ep);
-            }
-            else
-            {
-                scaled.Save(ms, Imaging.ImageFormat.Jpeg);
-            }
-
-            return Convert.ToBase64String(ms.ToArray());
+                CropScreenRect = cropRect,
+                Width = cropW,
+                Height = cropH,
+                HeaderHash = headerHash,
+                ContentHash = contentHash,
+                JpegBase64 = jpegB64,
+                Bands = detection.Bands,
+                CanvasR = detection.CanvasR,
+                CanvasG = detection.CanvasG,
+                CanvasB = detection.CanvasB
+            };
         }
         catch
         {
@@ -158,10 +191,79 @@ public static class ScreenChatCapture
         }
     }
 
+    public static string? CaptureChatPaneJpegBase64(IntPtr hwnd, int maxDim = 640, long jpegQuality = 65L)
+    {
+        if (!TryGetChatPaneCropRect(hwnd, out var cropRect)) return null;
+        try
+        {
+            using var raw = new Drawing.Bitmap(cropRect.Width, cropRect.Height, Imaging.PixelFormat.Format24bppRgb);
+            using (var g = Drawing.Graphics.FromImage(raw))
+            {
+                g.CopyFromScreen(cropRect.Left, cropRect.Top, 0, 0,
+                    new Drawing.Size(cropRect.Width, cropRect.Height), Drawing.CopyPixelOperation.SourceCopy);
+            }
+            return EncodeScaledJpegBase64(raw, maxDim, jpegQuality);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string EncodeScaledJpegBase64(Drawing.Bitmap raw, int maxDim, long jpegQuality)
+    {
+        double scale = Math.Min(1.0, (double)maxDim / Math.Max(raw.Width, raw.Height));
+        int outW = Math.Max(64, (int)Math.Round(raw.Width * scale));
+        int outH = Math.Max(64, (int)Math.Round(raw.Height * scale));
+
+        using var scaled = new Drawing.Bitmap(outW, outH, Imaging.PixelFormat.Format24bppRgb);
+        using (var g2 = Drawing.Graphics.FromImage(scaled))
+        {
+            g2.InterpolationMode = Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g2.DrawImage(raw, new Drawing.Rectangle(0, 0, outW, outH));
+        }
+
+        var jpgCodec = Imaging.ImageCodecInfo.GetImageEncoders()
+            .FirstOrDefault(c => c.FormatID == Imaging.ImageFormat.Jpeg.Guid);
+        using var ms = new MemoryStream();
+        if (jpgCodec != null)
+        {
+            using var ep = new Imaging.EncoderParameters(1);
+            ep.Param[0] = new Imaging.EncoderParameter(Imaging.Encoder.Quality, jpegQuality);
+            scaled.Save(ms, jpgCodec, ep);
+        }
+        else
+        {
+            scaled.Save(ms, Imaging.ImageFormat.Jpeg);
+        }
+        return Convert.ToBase64String(ms.ToArray());
+    }
+
+    private static ulong ComputeRegionHash(Drawing.Bitmap src, Drawing.Rectangle region)
+    {
+        using var tiny = new Drawing.Bitmap(16, 4, Imaging.PixelFormat.Format24bppRgb);
+        using (var g = Drawing.Graphics.FromImage(tiny))
+        {
+            g.InterpolationMode = Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+            g.DrawImage(src, new Drawing.Rectangle(0, 0, 16, 4), region, Drawing.GraphicsUnit.Pixel);
+        }
+
+        var gray = new byte[64];
+        int idx = 0;
+        for (int y = 0; y < 4; y++)
+        {
+            for (int x = 0; x < 16; x++)
+            {
+                var c = tiny.GetPixel(x, y);
+                gray[idx++] = (byte)((c.R * 299 + c.G * 587 + c.B * 114) / 1000);
+            }
+        }
+        return ComputePerceptualHash(gray);
+    }
+
     public static string? TryReadUiaChatText(IntPtr hwnd, string? processName, int maxNodes = 50, int budgetMs = 35)
     {
         if (hwnd == IntPtr.Zero) return null;
-        // Telegram Desktop Qt6 exposes 0 UIA descendants by default; skip straight to Vision/cache
         if (!string.IsNullOrEmpty(processName) &&
             processName.Contains("Telegram", StringComparison.OrdinalIgnoreCase))
         {

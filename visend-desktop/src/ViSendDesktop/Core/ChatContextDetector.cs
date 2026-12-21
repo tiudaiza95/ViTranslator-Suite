@@ -19,14 +19,27 @@ public sealed class CachedChatContext
     public long UpdatedAtMs { get; set; }
 }
 
+public sealed class CachedOverlayEntry
+{
+    public string ProcessName { get; set; } = string.Empty;
+    public ulong HeaderHash { get; set; }
+    public ulong ContentHash { get; set; }
+    public ScreenOverlayResult Result { get; set; } = new();
+    public Win32Interop.RECT CropRect { get; set; }
+    public long UpdatedAtMs { get; set; }
+}
+
 public sealed class ChatContextDetector
 {
     private const int MaxEntries = 40;
+    private const int MaxOverlayEntries = 35;
     private const long TtlMs = 30L * 60L * 1000L; // 30 minutes
     private const int MaxHammingDistance = 4;
+    private const int MaxOverlayHammingDistance = 3;
 
     private readonly object _lock = new();
     private readonly List<CachedChatContext> _entries = new();
+    private readonly List<CachedOverlayEntry> _overlays = new();
 
     public bool TryGetCached(string? processName, ulong headerHash, out CachedChatContext? entry, long? nowMs = null)
     {
@@ -169,11 +182,99 @@ public sealed class ChatContextDetector
         };
     }
 
+    public bool TryGetOverlay(
+        string? processName,
+        ulong contentHash,
+        out CachedOverlayEntry? entry,
+        long? nowMs = null)
+    {
+        entry = null;
+        if (string.IsNullOrWhiteSpace(processName) || contentHash == 0UL) return false;
+
+        long now = nowMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_lock)
+        {
+            _overlays.RemoveAll(e => now - e.UpdatedAtMs > TtlMs);
+
+            CachedOverlayEntry? best = null;
+            int bestDist = MaxOverlayHammingDistance + 1;
+            foreach (var e in _overlays)
+            {
+                if (!e.ProcessName.Equals(processName, StringComparison.OrdinalIgnoreCase)) continue;
+                int dist = ScreenChatCapture.HammingDistance(e.ContentHash, contentHash);
+                if (dist <= MaxOverlayHammingDistance && dist < bestDist)
+                {
+                    bestDist = dist;
+                    best = e;
+                }
+            }
+            if (best != null)
+            {
+                entry = best;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void RecordOverlay(
+        string? processName,
+        ulong headerHash,
+        ulong contentHash,
+        ScreenOverlayResult result,
+        Win32Interop.RECT cropRect,
+        long? nowMs = null)
+    {
+        if (string.IsNullOrWhiteSpace(processName) || contentHash == 0UL || result == null) return;
+        long now = nowMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        lock (_lock)
+        {
+            var existing = _overlays.FirstOrDefault(e =>
+                e.ProcessName.Equals(processName, StringComparison.OrdinalIgnoreCase) &&
+                ScreenChatCapture.HammingDistance(e.ContentHash, contentHash) <= MaxOverlayHammingDistance);
+
+            if (existing != null)
+            {
+                existing.HeaderHash = headerHash;
+                existing.ContentHash = contentHash;
+                existing.Result = result;
+                existing.CropRect = cropRect;
+                existing.UpdatedAtMs = now;
+            }
+            else
+            {
+                _overlays.Add(new CachedOverlayEntry
+                {
+                    ProcessName = processName.Trim(),
+                    HeaderHash = headerHash,
+                    ContentHash = contentHash,
+                    Result = result,
+                    CropRect = cropRect,
+                    UpdatedAtMs = now
+                });
+                if (_overlays.Count > MaxOverlayEntries)
+                {
+                    _overlays.RemoveAt(0);
+                }
+            }
+        }
+    }
+
+    public void ClearOverlays()
+    {
+        lock (_lock)
+        {
+            _overlays.Clear();
+        }
+    }
+
     public void Clear()
     {
         lock (_lock)
         {
             _entries.Clear();
+            _overlays.Clear();
         }
     }
 }

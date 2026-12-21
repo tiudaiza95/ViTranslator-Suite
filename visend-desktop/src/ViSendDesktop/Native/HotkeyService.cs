@@ -11,6 +11,7 @@ public sealed class HotkeyService : IDisposable
     public const int HOTKEY_TOGGLE_STUDIO = 3;        // Ctrl + Shift + Y
     public const int HOTKEY_EXPLAIN_SELECTION = 4;    // Ctrl + Shift + Q
     public const int HOTKEY_TOGGLE_AUTO_ENTER = 5;    // Ctrl + Alt + V
+    public const int HOTKEY_TOGGLE_OVERLAY = 6;       // Ctrl + Alt + T
 
     private HwndSource? _source;
     private readonly HashSet<int> _registeredIds = new();
@@ -35,6 +36,7 @@ public sealed class HotkeyService : IDisposable
         TryRegister(HOTKEY_TOGGLE_STUDIO, Win32Interop.MOD_CONTROL | Win32Interop.MOD_SHIFT | Win32Interop.MOD_NOREPEAT, (uint)'Y');
         TryRegister(HOTKEY_EXPLAIN_SELECTION, Win32Interop.MOD_CONTROL | Win32Interop.MOD_SHIFT | Win32Interop.MOD_NOREPEAT, (uint)'Q');
         TryRegister(HOTKEY_TOGGLE_AUTO_ENTER, Win32Interop.MOD_CONTROL | Win32Interop.MOD_ALT | Win32Interop.MOD_NOREPEAT, (uint)'V');
+        TryRegister(HOTKEY_TOGGLE_OVERLAY, Win32Interop.MOD_CONTROL | Win32Interop.MOD_ALT | Win32Interop.MOD_NOREPEAT, (uint)'T');
     }
 
     private void TryRegister(int id, uint modifiers, uint vk)

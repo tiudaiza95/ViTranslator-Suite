@@ -13,6 +13,7 @@ namespace ViSendDesktop.UI;
 public partial class FloatingDockWindow : Window
 {
     public event Action? OpenStudioRequested;
+    public event Action? ToggleOverlayRequested;
     public event Action? ToggleAutoEnterRequested;
     public event Action? OpenSettingsRequested;
     public event Action? ExplainSelectionRequested;
@@ -23,6 +24,7 @@ public partial class FloatingDockWindow : Window
     public event Action<double, double>? PositionChanged;
 
     private bool _autoEnterOn;
+    private bool _overlayOn;
     private bool _hasSavedPosition;
     private string _configuredLangCode = "auto";
     private string _resolvedLangCode = "en";
@@ -77,6 +79,7 @@ public partial class FloatingDockWindow : Window
         string resolvedLangCode,
         string chatName,
         string appName,
+        bool overlayOn,
         bool autoEnterOn,
         bool enabled,
         bool hasAiKey,
@@ -86,6 +89,7 @@ public partial class FloatingDockWindow : Window
         _resolvedLangCode = string.IsNullOrWhiteSpace(resolvedLangCode) ? "auto" : LanguageDetector.NormalizeLangCode(resolvedLangCode);
         _currentChatName = chatName ?? string.Empty;
         _currentAppName = appName ?? string.Empty;
+        _overlayOn = overlayOn;
         _autoEnterOn = autoEnterOn;
 
         bool isAuto = _configuredLangCode == "auto";
@@ -112,6 +116,13 @@ public partial class FloatingDockWindow : Window
                 ? Color.FromRgb(0xF5, 0x9E, 0x0B)
                 : (hasAiKey ? Color.FromRgb(0x22, 0xC5, 0x5E) : Color.FromRgb(0xF5, 0x9E, 0x0B));
         StatusDot.Fill = new SolidColorBrush(dotColor);
+
+        OverlayBtn.Content = isScanning && overlayOn
+            ? "👁 Đang dịch..."
+            : (overlayOn ? "👁 Dịch đè: ON" : "👁 Dịch đè");
+        OverlayBtn.Foreground = overlayOn
+            ? new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8))
+            : new SolidColorBrush(Color.FromRgb(0x94, 0xA3, 0xB8));
 
         AutoEnterBtn.Content = autoEnterOn ? "⚡ Việt→Gửi: ON" : "⚡ Việt→Gửi";
         AutoEnterBtn.Foreground = autoEnterOn
@@ -145,6 +156,8 @@ public partial class FloatingDockWindow : Window
             // Ignore drag interruption
         }
     }
+
+    private void OverlayBtn_Click(object sender, RoutedEventArgs e) => ToggleOverlayRequested?.Invoke();
 
     private void AutoEnterBtn_Click(object sender, RoutedEventArgs e) => ToggleAutoEnterRequested?.Invoke();
 
@@ -190,7 +203,15 @@ public partial class FloatingDockWindow : Window
         }
         menu.Items.Add(langSub);
 
-        var rescanItem = new MenuItem { Header = "🔄 Quét lại ngôn ngữ đoạn chat này" };
+        var overlayItem = new MenuItem
+        {
+            Header = "👁 Dịch đè trực tiếp lên tin nhắn (Ctrl+Alt+T)",
+            IsChecked = _overlayOn
+        };
+        overlayItem.Click += (_, _) => ToggleOverlayRequested?.Invoke();
+        menu.Items.Add(overlayItem);
+
+        var rescanItem = new MenuItem { Header = "🔄 Dịch lại màn hình chat ngay" };
         rescanItem.Click += (_, _) => RescanChatRequested?.Invoke();
         menu.Items.Add(rescanItem);
 

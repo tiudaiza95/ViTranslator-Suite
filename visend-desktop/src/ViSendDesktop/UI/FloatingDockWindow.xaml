@@ -33,6 +33,32 @@
                 </StackPanel>
             </Border>
 
+            <Button x:Name="OverlayBtn"
+                    Content="👁 Dịch đè"
+                    Click="OverlayBtn_Click"
+                    Cursor="Hand"
+                    Margin="0,0,4,0"
+                    ToolTip="Bật/Tắt dịch đè trực tiếp lên tin nhắn ngoại ngữ (Ctrl+Alt+T)">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="#1C2733" BorderBrush="#2B3948" BorderThickness="1"
+                                CornerRadius="999" Padding="8,4">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#38BDF8" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+                <Button.Foreground>
+                    <SolidColorBrush Color="#7DD3FC" />
+                </Button.Foreground>
+                <Button.FontSize>11.5</Button.FontSize>
+                <Button.FontWeight>SemiBold</Button.FontWeight>
+            </Button>
+
             <Button x:Name="AutoEnterBtn"
                     Content="⚡ Việt→Gửi"
                     Click="AutoEnterBtn_Click"

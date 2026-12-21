@@ -19,8 +19,8 @@
             <StackPanel>
                 <!-- Header -->
                 <StackPanel Margin="0,0,0,10">
-                    <TextBlock Text="ViSend Desktop v1.1" Foreground="#F8FAFC" FontSize="17" FontWeight="Bold" />
-                    <TextBlock Text="Tự nhận diện ngôn ngữ đoạn chat · Gõ tiếng Việt gửi mọi app Windows"
+                    <TextBlock Text="ViSend Desktop v1.2" Foreground="#F8FAFC" FontSize="17" FontWeight="Bold" />
+                    <TextBlock Text="Dịch đè trực tiếp tin nhắn đến + Việt→Gửi mọi app Windows"
                                Foreground="#94A3B8" FontSize="12" />
                 </StackPanel>
 
@@ -117,7 +117,8 @@
                         </Grid>
 
                         <CheckBox x:Name="FallbackGoogleCheck" Content="Tự dùng Google Dịch nếu Groq &amp; Gemini tạm hết lượt" Style="{StaticResource DarkCheckBox}" />
-                        <CheckBox x:Name="AutoDetectChatCheck" Content="Tự động nhận diện ngôn ngữ khi chuyển đoạn chat (Telegram, Discord, WhatsApp...)" Style="{StaticResource DarkCheckBox}" />
+                        <CheckBox x:Name="LiveOverlayCheck" Content="👁 Tự động dịch đè trực tiếp lên tin nhắn ngoại ngữ (Telegram, Discord, WhatsApp...)" Style="{StaticResource DarkCheckBox}" />
+                        <CheckBox x:Name="AutoDetectChatCheck" Content="Tự động nhận diện ngôn ngữ khi chuyển đoạn chat" Style="{StaticResource DarkCheckBox}" />
                         <CheckBox x:Name="SyncClipboardLangCheck" Content="Tự đổi ngôn ngữ theo tin nhắn ngoại ngữ khi bấm Ctrl+C / Ctrl+Shift+Q" Style="{StaticResource DarkCheckBox}" />
                         <CheckBox x:Name="AutoSendAltEnterCheck" Content="Bấm Alt+Enter là tự dịch + dán + nhấn Enter gửi luôn" Style="{StaticResource DarkCheckBox}" />
                         <CheckBox x:Name="ShowDockCheck" Content="Hiện thanh công cụ nổi gọn trên màn hình" Style="{StaticResource DarkCheckBox}" />
@@ -141,6 +142,7 @@
                         <TextBlock Text="• Ctrl + Shift + Enter : Dịch &amp; dán đè vào ô chat (CHƯA gửi, để xem lại)" Foreground="#CBD5E1" FontSize="11.5" Margin="0,1" />
                         <TextBlock Text="• Ctrl + Shift + Y : Bật / Tắt bảng Soạn &amp; Dịch nổi" Foreground="#CBD5E1" FontSize="11.5" Margin="0,1" />
                         <TextBlock Text="• Ctrl + Shift + Q : Bôi đen tin nhắn ngoại ngữ → Dịch &amp; giải thích lóng" Foreground="#CBD5E1" FontSize="11.5" Margin="0,1" />
+                        <TextBlock Text="• Ctrl + Alt + T : Bật / Tắt dịch đè trực tiếp lên màn hình đoạn chat" Foreground="#CBD5E1" FontSize="11.5" Margin="0,1" />
                         <TextBlock Text="• Ctrl + Alt + V : Bật / Tắt nhanh chế độ Auto-Enter trên app chat" Foreground="#CBD5E1" FontSize="11.5" Margin="0,1" />
                     </StackPanel>
                 </Border>

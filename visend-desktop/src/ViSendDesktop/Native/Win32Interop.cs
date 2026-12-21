@@ -46,8 +46,11 @@ public static class Win32Interop
     public const uint KEYEVENTF_KEYUP = 0x0002;
 
     private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_LAYERED = 0x00080000;
     private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
     private const int SW_RESTORE = 9;
 
     public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
@@ -214,6 +217,63 @@ public static class Win32Interop
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll", EntryPoint = "IsIconic")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsWindowMinimized(IntPtr hWnd);
+
+    public static double GetWindowDpiScale(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return 1.0;
+        try
+        {
+            uint dpi = GetDpiForWindow(hwnd);
+            if (dpi >= 72 && dpi <= 480) return dpi / 96.0;
+        }
+        catch
+        {
+            // Older Windows fallback
+        }
+        return 1.0;
+    }
+
+    public static bool ApplyClickThroughOverlayStyle(Window window)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero) return false;
+
+        long addBits = (uint)(WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+        if (IntPtr.Size == 8)
+        {
+            long ex = GetWindowLongPtr64(hwnd, GWL_EXSTYLE).ToInt64();
+            SetWindowLongPtr64(hwnd, GWL_EXSTYLE, new IntPtr(ex | addBits));
+        }
+        else
+        {
+            int ex = GetWindowLong32(hwnd, GWL_EXSTYLE);
+            SetWindowLong32(hwnd, GWL_EXSTYLE, ex | (int)addBits);
+        }
+
+        try
+        {
+            return SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     public static bool TryGetWindowBounds(IntPtr hwnd, out RECT rect)
     {

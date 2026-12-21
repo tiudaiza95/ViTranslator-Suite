@@ -43,7 +43,7 @@ public sealed class HistoryItem
 
 public sealed class AppSettings
 {
-    public int SettingsSchemaVersion { get; set; } = 2;
+    public int SettingsSchemaVersion { get; set; } = 3;
     public bool Enabled { get; set; } = true;
     public string Engine { get; set; } = "auto"; // auto | gemini | groq | google
     public string GroqApiKey { get; set; } = string.Empty;
@@ -61,6 +61,8 @@ public sealed class AppSettings
     public bool AutoEnterModeEnabled { get; set; } = false;
     public bool AutoDetectOnChatSwitch { get; set; } = true;
     public bool SyncLangFromClipboard { get; set; } = true;
+    public bool LiveOverlayEnabled { get; set; } = true;
+    public bool AutoOverlayOnChatSwitch { get; set; } = true;
     public bool ShowFloatingDock { get; set; } = true;
     public bool StudioPinned { get; set; } = true;
     public bool StartWithWindows { get; set; } = false;
@@ -121,6 +123,36 @@ public sealed class ChatVisionContext
     public string ChatName { get; set; } = string.Empty;
     public string LastIncoming { get; set; } = string.Empty;
     public double Confidence { get; set; }
+    public string Engine { get; set; } = string.Empty;
+    public string ModelUsed { get; set; } = string.Empty;
+    public string Error { get; set; } = string.Empty;
+}
+
+public sealed class OverlayBubbleItem
+{
+    public int NormY1 { get; set; }
+    public int NormX1 { get; set; }
+    public int NormY2 { get; set; }
+    public int NormX2 { get; set; }
+    public int PxX { get; set; }
+    public int PxY { get; set; }
+    public int PxWidth { get; set; }
+    public int PxHeight { get; set; }
+    public string TranslatedVi { get; set; } = string.Empty;
+    public bool IsButton { get; set; }
+    public byte FillR { get; set; } = 25;
+    public byte FillG { get; set; } = 38;
+    public byte FillB { get; set; } = 51;
+    public bool UseLightText { get; set; } = true;
+}
+
+public sealed class ScreenOverlayResult
+{
+    public bool Ok { get; set; }
+    public string DetectedLang { get; set; } = "auto";
+    public string ChatName { get; set; } = string.Empty;
+    public string LastIncoming { get; set; } = string.Empty;
+    public List<OverlayBubbleItem> Items { get; set; } = new();
     public string Engine { get; set; } = string.Empty;
     public string ModelUsed { get; set; } = string.Empty;
     public string Error { get; set; } = string.Empty;

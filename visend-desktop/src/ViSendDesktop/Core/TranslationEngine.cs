@@ -918,6 +918,97 @@ Respond ONLY with valid JSON:
         return await TranslateOutgoingAsync(settings, trimmed, "en", vibe, pronounMode, null, ct);
     }
 
+    public async Task<ScreenOverlayResult> TranslateScreenChatAsync(
+        AppSettings settings,
+        string jpegBase64,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(jpegBase64))
+        {
+            return new ScreenOverlayResult { Ok = false, Error = "Empty image" };
+        }
+
+        const string systemPrompt =
+            "You are an expert live screen translator for desktop chat apps (Telegram, Discord, WhatsApp, Slack, WeChat). " +
+            "TASK:\n" +
+            "1. Detect the partner's language (\"lang\") and the chat header name (\"chatName\").\n" +
+            "2. Find EVERY foreign (non-Vietnamese) chat message bubble AND foreign bot inline button visible in the image.\n" +
+            "3. Translate each one into concise, natural Vietnamese — preserving exact codes/hashes (like f81ca8...), /commands, URLs, numbers, and @mentions.\n" +
+            "4. Return each item's tight bounding box in normalized 0..1000 coordinates [ymin, xmin, ymax, xmax] relative to the image.\n" +
+            "5. IGNORE Vietnamese messages, date pills (e.g. 'Tháng 11 20'), pure timestamps ('10:18 PM'), pure '/start' commands, and app UI chrome.\n" +
+            "6. If all visible chat messages are already Vietnamese, return \"lang\":\"vi\" and \"items\":[].\n" +
+            "Respond ONLY with valid JSON:\n" +
+            "{\"lang\":\"zh-CN|zh-TW|en|ja|ko|ru|uk|id|th|ar|es|fr|de|pt|tr|vi\",\"chatName\":\"...\",\"lastIncoming\":\"short quote of latest incoming message\",\"items\":[{\"box\":[ymin,xmin,ymax,xmax],\"vi\":\"Vietnamese translation\",\"isButton\":false}]}";
+
+        var ai = await CallVisionAiAsync(
+            settings,
+            systemPrompt,
+            "Translate every foreign chat message bubble and bot button in this chat pane into Vietnamese with normalized [ymin, xmin, ymax, xmax] bounding boxes.",
+            jpegBase64,
+            0.1,
+            1100,
+            ct);
+
+        if (!ai.Ok || string.IsNullOrWhiteSpace(ai.Content))
+        {
+            return new ScreenOverlayResult { Ok = false, Error = ai.Error ?? "Vision AI unavailable" };
+        }
+
+        try
+        {
+            var json = CleanModelOutput(ai.Content);
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            var lang = LanguageDetector.NormalizeLangCode(GetStr(r, "lang"));
+            var chatName = (GetStr(r, "chatName") ?? string.Empty).Trim();
+            var lastIncoming = (GetStr(r, "lastIncoming") ?? string.Empty).Trim();
+
+            var items = new List<OverlayBubbleItem>();
+            if (r.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in arr.EnumerateArray())
+                {
+                    var vi = (GetStr(el, "vi") ?? string.Empty).Trim();
+                    if (string.IsNullOrWhiteSpace(vi)) continue;
+                    if (!el.TryGetProperty("box", out var boxEl) || boxEl.ValueKind != JsonValueKind.Array || boxEl.GetArrayLength() != 4)
+                        continue;
+
+                    int y1 = (int)Math.Round(boxEl[0].GetDouble());
+                    int x1 = (int)Math.Round(boxEl[1].GetDouble());
+                    int y2 = (int)Math.Round(boxEl[2].GetDouble());
+                    int x2 = (int)Math.Round(boxEl[3].GetDouble());
+                    if (y2 <= y1 || x2 <= x1) continue;
+
+                    bool isBtn = el.TryGetProperty("isButton", out var bEl) && bEl.ValueKind == JsonValueKind.True;
+                    items.Add(new OverlayBubbleItem
+                    {
+                        NormY1 = Math.Clamp(y1, 0, 1000),
+                        NormX1 = Math.Clamp(x1, 0, 1000),
+                        NormY2 = Math.Clamp(y2, 0, 1000),
+                        NormX2 = Math.Clamp(x2, 0, 1000),
+                        TranslatedVi = vi,
+                        IsButton = isBtn
+                    });
+                }
+            }
+
+            return new ScreenOverlayResult
+            {
+                Ok = true,
+                DetectedLang = lang,
+                ChatName = chatName,
+                LastIncoming = lastIncoming,
+                Items = items,
+                Engine = ai.Engine,
+                ModelUsed = ai.ModelUsed
+            };
+        }
+        catch (Exception ex)
+        {
+            return new ScreenOverlayResult { Ok = false, Error = ex.Message };
+        }
+    }
+
     private async Task<AiCallResult> CallVisionAiAsync(
         AppSettings settings,
         string systemPrompt,
