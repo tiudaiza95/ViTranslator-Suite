@@ -124,6 +124,16 @@ internal static class Program
                     });
                 }
 
+                if (sys.Contains("Translate every chat message or button"))
+                {
+                    return GroqJson(new
+                    {
+                        translations = new[]
+                        {
+                            new { id = 0, vi = "Xin chào, chào mừng bạn tham gia nhóm!" }
+                        }
+                    });
+                }
                 if (sys.Contains("REFINE TASK"))
                 {
                     return GroqJson(new
@@ -196,10 +206,15 @@ internal static class Program
                             lang = "zh-CN",
                             chatName = "星驰管家",
                             lastIncoming = "你好，欢迎加入群组！",
-                            items = new[]
-                            {
-                                new { box = new[] { 718, 35, 788, 565 }, vi = "Vui lòng tham gia nhóm (Gemini).", isButton = false }
-                            }
+                            items = Mode == "vision_lazy_zh"
+                                ? new[]
+                                {
+                                    new { box = new[] { 718, 35, 788, 565 }, orig = "你好，欢迎加入群组！", vi = "你好，欢迎加入群组！", isButton = false }
+                                }
+                                : new[]
+                                {
+                                    new { box = new[] { 718, 35, 788, 565 }, orig = "请先加入群组", vi = "Vui lòng tham gia nhóm (Gemini).", isButton = false }
+                                }
                         })
                         : body.Contains("Identify the partner")
                         ? JsonSerializer.Serialize(new
@@ -526,6 +541,28 @@ internal static class Program
         chatCache.RecordOverlay("Telegram", hA, hA, groqOv, ovRect, nowMs: 1000);
         Assert(chatCache.TryGetOverlay("Telegram", hB, out var ovHit, nowMs: 2000) && ovHit!.Result.Items.Count == 2, "Overlay cache hit (dist 1)");
         Assert(!chatCache.TryGetOverlay("Telegram", hFar, out _, nowMs: 2000), "Overlay cache miss (dist 64)");
+
+        // v1.2.1 Regression Test 1: Sidebar bleed (#17212B left & right strips) + #0E1621 interior canvas
+        var bleedBuf = new byte[sh * stride];
+        FillRectBgr(bleedBuf, 0, 0, sw - 1, sh - 1, 14, 22, 33);       // #0E1621 interior canvas
+        FillRectBgr(bleedBuf, 0, 0, 25, sh - 1, 23, 33, 43);           // #17212B left sidebar bleed
+        FillRectBgr(bleedBuf, 275, 0, sw - 1, sh - 1, 23, 33, 43);     // #17212B right panel bleed
+        FillRectBgr(bleedBuf, 35, 160, 240, 200, 25, 38, 51);          // Chat bubble 1
+        FillRectBgr(bleedBuf, 35, 208, 240, 236, 30, 44, 57);          // Bot button 2
+        var bleedDet = BubbleSnapper.DetectBands(bleedBuf, sw, sh, stride, headerSkipY: 40);
+        Assert(bleedDet.CanvasR >= 12 && bleedDet.CanvasR <= 16, $"Interior canvas R expected ~14, got {bleedDet.CanvasR}");
+        Assert(bleedDet.Bands.Count == 2, $"Sidebar bleed regression: expected 2 bands, got {bleedDet.Bands.Count}");
+        Assert(bleedDet.Bands[0].Height <= 48 && bleedDet.Bands[1].Height <= 35, "No giant canvas band");
+
+        // v1.2.1 Regression Test 2: Lazy Vision echoing Chinese into "vi" -> auto-rescued to real Vietnamese!
+        Assert(TranslationEngine.NeedsVietnameseTranslation("你好，欢迎加入群组！", "你好，欢迎加入群组！"), "Flags CJK in vi");
+        Assert(!TranslationEngine.NeedsVietnameseTranslation("Xin chào, chào mừng bạn tham gia nhóm!", "你好，欢迎加入群组！"), "Accepts valid Vietnamese");
+        handler.Mode = "vision_lazy_zh";
+        var rescued = await engine.TranslateScreenChatAsync(sGemVis, "AAAA");
+        Assert(rescued.Ok && rescued.Items.Count == 1 && rescued.Items[0].TranslatedVi.Contains("chào mừng") &&
+               !TranslationEngine.NeedsVietnameseTranslation(rescued.Items[0].TranslatedVi, rescued.Items[0].OriginalText),
+               "Lazy Chinese Vision output rescued to Vietnamese");
+        handler.Mode = "ok";
         Console.WriteLine("   OK");
 
         Console.WriteLine("\nALL VISEND DESKTOP TESTS PASSED!");

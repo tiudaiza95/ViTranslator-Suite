@@ -43,42 +43,77 @@ public static class BubbleSnapper
         }
 
         int yStart = Math.Clamp(headerSkipY, 0, Math.Max(0, height - 20));
-        int xMarginMin = Math.Min(6, width / 16);
-        int xMarginMax = Math.Min(14, width / 10);
 
-        // 1. Estimate canvas background color as median of left & right margins below header
-        var bgB = new List<int>((height - yStart) * 8);
-        var bgG = new List<int>((height - yStart) * 8);
-        var bgR = new List<int>((height - yStart) * 8);
+        // 1. Estimate canvas background color using quantized 3D RGB histogram MODE over the INTERIOR
+        // (avoids sampling left chat sidebar or right profile panel when crops slightly bleed into them)
+        int intX0 = Math.Clamp((int)(width * 0.20), 0, width - 1);
+        int intX1 = Math.Clamp((int)(width * 0.80), intX0 + 1, width);
+        var colorBins = new Dictionary<int, int>();
 
         for (int y = yStart; y < height; y += 2)
         {
             int rowOff = y * stride;
-            for (int x = xMarginMin; x < xMarginMax && x < width; x++)
+            for (int x = intX0; x < intX1; x += 2)
             {
                 int i = rowOff + x * 3;
-                bgB.Add(bgr24[i]);
-                bgG.Add(bgr24[i + 1]);
-                bgR.Add(bgr24[i + 2]);
-            }
-            for (int x = Math.Max(0, width - xMarginMax); x < Math.Max(0, width - xMarginMin); x++)
-            {
-                int i = rowOff + x * 3;
-                bgB.Add(bgr24[i]);
-                bgG.Add(bgr24[i + 1]);
-                bgR.Add(bgr24[i + 2]);
+                int qb = bgr24[i] & 0xFC;
+                int qg = bgr24[i + 1] & 0xFC;
+                int qr = bgr24[i + 2] & 0xFC;
+                int key = (qr << 16) | (qg << 8) | qb;
+                colorBins.TryGetValue(key, out var count);
+                colorBins[key] = count + 1;
             }
         }
 
-        byte canvasB = MedianByte(bgB, 34);
-        byte canvasG = MedianByte(bgG, 23);
-        byte canvasR = MedianByte(bgR, 15);
+        byte canvasR = 15, canvasG = 23, canvasB = 34;
+        int bestCount = -1;
+        foreach (var (key, count) in colorBins)
+        {
+            if (count > bestCount)
+            {
+                bestCount = count;
+                canvasR = (byte)((key >> 16) & 0xFF);
+                canvasG = (byte)((key >> 8) & 0xFF);
+                canvasB = (byte)(key & 0xFF);
+            }
+        }
 
-        // 2. Compute per-row foreground density ignoring edge dividers
-        int scanX0 = Math.Min(8, width / 20);
-        int scanX1 = Math.Max(scanX0 + 1, width - scanX0);
-        int scanW = scanX1 - scanX0;
+        // 2. Auto-trim full-height sidebar / profile panel columns along left & right edges
+        int rowsCount = Math.Max(1, height - yStart);
+        var colFullDensity = new double[width];
+        for (int x = 0; x < width; x++)
+        {
+            int fgCol = 0;
+            for (int y = yStart; y < height; y += 2)
+            {
+                int i = y * stride + x * 3;
+                int diff = Math.Abs(bgr24[i] - canvasB) +
+                           Math.Abs(bgr24[i + 1] - canvasG) +
+                           Math.Abs(bgr24[i + 2] - canvasR);
+                if (diff > 16) fgCol++;
+            }
+            int sampledRows = (rowsCount + 1) / 2;
+            colFullDensity[x] = (double)fgCol / Math.Max(1, sampledRows);
+        }
 
+        int scanX0 = Math.Min(4, width / 20);
+        int leftLimit = width / 3;
+        while (scanX0 < leftLimit && colFullDensity[scanX0] > 0.75)
+        {
+            scanX0++;
+        }
+        scanX0 = Math.Min(leftLimit, scanX0 + 3);
+
+        int scanX1 = Math.Max(scanX0 + 1, width - 5);
+        int rightLimit = (width * 2) / 3;
+        while (scanX1 > rightLimit && colFullDensity[scanX1] > 0.75)
+        {
+            scanX1--;
+        }
+        scanX1 = Math.Max(rightLimit, scanX1 - 3);
+        int scanW = Math.Max(1, scanX1 - scanX0);
+
+        // 3. Compute per-row foreground density inside [scanX0 .. scanX1]
         var rowDensity = new double[height];
         for (int y = yStart; y < height; y++)
         {
@@ -95,7 +130,8 @@ public static class BubbleSnapper
             rowDensity[y] = (double)fgCount / scanW;
         }
 
-        // 3. Extract contiguous horizontal bands representing message bubbles / buttons
+        // 4. Extract contiguous horizontal bands representing message bubbles / buttons
+        int maxBandHeight = Math.Max(120, (int)(height * 0.48));
         bool inBand = false;
         int bandY0 = 0;
         for (int y = yStart; y < height; y++)
@@ -111,10 +147,10 @@ public static class BubbleSnapper
                 int bandY1 = rowDensity[y] < 0.08 ? y : height - 1;
                 inBand = false;
 
-                if (bandY1 - bandY0 < 18) continue;
+                int bandH = bandY1 - bandY0;
+                if (bandH < 18 || bandH > maxBandHeight) continue;
 
                 // Find tight horizontal extent within this band
-                int bandH = bandY1 - bandY0;
                 int firstX = -1;
                 int lastX = -1;
                 for (int x = scanX0; x < scanX1; x++)
@@ -170,6 +206,8 @@ public static class BubbleSnapper
             int ax1 = Math.Clamp(item.NormX1 * cropWidth / 1000, 0, cropWidth - 4);
             int ay2 = Math.Clamp(item.NormY2 * cropHeight / 1000, ay1 + 8, cropHeight);
             int ax2 = Math.Clamp(item.NormX2 * cropWidth / 1000, ax1 + 24, cropWidth);
+            int aiH = ay2 - ay1;
+            int maxAllowedBandH = (int)Math.Max(aiH * 2.4 + 45, 160);
 
             int bestIdx = -1;
             int bestOverlap = 0;
@@ -178,10 +216,17 @@ public static class BubbleSnapper
             {
                 if (usedBands.Contains(i)) continue;
                 var b = bands[i];
-                int ov = Math.Min(ay2, b.Y1) - Math.Max(ay1, b.Y0);
-                if (ov > 6 && ov > bestOverlap)
+                if (b.Height > maxAllowedBandH) continue;
+
+                int vOverlap = Math.Min(ay2, b.Y1) - Math.Max(ay1, b.Y0);
+                if (vOverlap <= 6) continue;
+
+                int hOverlap = Math.Min(ax2, b.X1) - Math.Max(ax1, b.X0);
+                if (hOverlap < -24) continue;
+
+                if (vOverlap > bestOverlap)
                 {
-                    bestOverlap = ov;
+                    bestOverlap = vOverlap;
                     bestIdx = i;
                 }
             }
@@ -203,7 +248,6 @@ public static class BubbleSnapper
             {
                 // Fallback for flat-canvas apps (e.g. Discord, games, plain text): conservative width expansion
                 int aiW = ax2 - ax1;
-                int aiH = ay2 - ay1;
                 item.PxX = ax1;
                 item.PxY = ay1;
                 item.PxWidth = Math.Max(aiW, Math.Min(cropWidth - ax1 - 12, (int)(aiW * 1.35)));

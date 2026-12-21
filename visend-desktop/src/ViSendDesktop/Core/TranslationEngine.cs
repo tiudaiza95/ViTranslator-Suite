@@ -932,6 +932,28 @@ Respond ONLY with valid JSON:
         return await TranslateOutgoingAsync(settings, trimmed, "en", vibe, pronounMode, null, ct);
     }
 
+    private static readonly Regex ForeignScriptRegex = new(
+        @"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff\u0e00-\u0e7f\u0600-\u06ff]",
+        RegexOptions.Compiled);
+
+    public static bool NeedsVietnameseTranslation(string? viText, string? origText)
+    {
+        var vi = (viText ?? string.Empty).Trim();
+        var orig = (origText ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(vi)) return true;
+        if (ForeignScriptRegex.IsMatch(vi)) return true;
+
+        if (!string.IsNullOrWhiteSpace(orig))
+        {
+            var viNorm = Regex.Replace(vi, @"\s+", " ").ToLowerInvariant();
+            var origNorm = Regex.Replace(orig, @"\s+", " ").ToLowerInvariant();
+            if (viNorm == origNorm && !LanguageDetector.IsLikelyVietnamese(vi)) return true;
+        }
+
+        if (vi.Length >= 10 && !LanguageDetector.IsLikelyVietnamese(vi)) return true;
+        return false;
+    }
+
     public async Task<ScreenOverlayResult> TranslateScreenChatAsync(
         AppSettings settings,
         string jpegBase64,
@@ -947,20 +969,21 @@ Respond ONLY with valid JSON:
             "TASK:\n" +
             "1. Detect the partner's language (\"lang\") and the chat header name (\"chatName\").\n" +
             "2. Find EVERY foreign (non-Vietnamese) chat message bubble AND foreign bot inline button visible in the image.\n" +
-            "3. Translate each one into concise, natural Vietnamese — preserving exact codes/hashes (like f81ca8...), /commands, URLs, numbers, and @mentions.\n" +
-            "4. Return each item's tight bounding box in normalized 0..1000 coordinates [ymin, xmin, ymax, xmax] relative to the image.\n" +
-            "5. IGNORE Vietnamese messages, date pills (e.g. 'Tháng 11 20'), pure timestamps ('10:18 PM'), pure '/start' commands, and app UI chrome.\n" +
-            "6. If all visible chat messages are already Vietnamese, return \"lang\":\"vi\" and \"items\":[].\n" +
-            "Respond ONLY with valid JSON:\n" +
-            "{\"lang\":\"zh-CN|zh-TW|en|ja|ko|ru|uk|id|th|ar|es|fr|de|pt|tr|vi\",\"chatName\":\"...\",\"lastIncoming\":\"short quote of latest incoming message\",\"items\":[{\"box\":[ymin,xmin,ymax,xmax],\"vi\":\"Vietnamese translation\",\"isButton\":false}]}";
+            "3. For each item, extract its exact \"orig\" text AND translate it into natural VIETNAMESE with full diacritics (tiếng Việt có dấu) in \"vi\" — preserving codes/hashes (like f81ca8...), /commands, URLs, numbers, and @mentions.\n" +
+            "4. CRITICAL: \"vi\" MUST ALWAYS BE IN VIETNAMESE (tiếng Việt có dấu). NEVER copy Chinese, English, Japanese, Korean, or Russian into \"vi\"!\n" +
+            "5. Return each item's tight bounding box in normalized 0..1000 coordinates [ymin, xmin, ymax, xmax] relative to the image.\n" +
+            "6. IGNORE Vietnamese messages, date pills (e.g. 'Tháng 11 20'), pure timestamps ('10:18 PM'), pure '/start' commands, and app UI chrome.\n" +
+            "7. If all visible chat messages are already Vietnamese, return \"lang\":\"vi\" and \"items\":[].\n" +
+            "Example output format:\n" +
+            "{\"lang\":\"zh-CN\",\"chatName\":\"星驰管家\",\"lastIncoming\":\"你好，欢迎加入群组！\",\"items\":[{\"box\":[718,45,790,870],\"orig\":\"你好，欢迎加入群组！\",\"vi\":\"Xin chào, chào mừng bạn tham gia nhóm!\",\"isButton\":false}]}";
 
         var ai = await CallVisionAiAsync(
             settings,
             systemPrompt,
-            "Translate every foreign chat message bubble and bot button in this chat pane into Vietnamese with normalized [ymin, xmin, ymax, xmax] bounding boxes.",
+            "Extract exact \"orig\" text and translate every foreign chat message bubble and bot button into natural Vietnamese (tiếng Việt có dấu) in \"vi\" with normalized [ymin, xmin, ymax, xmax] bounding boxes.",
             jpegBase64,
             0.1,
-            1100,
+            1200,
             ct);
 
         if (!ai.Ok || string.IsNullOrWhiteSpace(ai.Content))
@@ -982,8 +1005,9 @@ Respond ONLY with valid JSON:
             {
                 foreach (var el in arr.EnumerateArray())
                 {
+                    var orig = (GetStr(el, "orig") ?? string.Empty).Trim();
                     var vi = (GetStr(el, "vi") ?? string.Empty).Trim();
-                    if (string.IsNullOrWhiteSpace(vi)) continue;
+                    if (string.IsNullOrWhiteSpace(vi) && string.IsNullOrWhiteSpace(orig)) continue;
                     if (!el.TryGetProperty("box", out var boxEl) || boxEl.ValueKind != JsonValueKind.Array || boxEl.GetArrayLength() != 4)
                         continue;
 
@@ -1000,9 +1024,20 @@ Respond ONLY with valid JSON:
                         NormX1 = Math.Clamp(x1, 0, 1000),
                         NormY2 = Math.Clamp(y2, 0, 1000),
                         NormX2 = Math.Clamp(x2, 0, 1000),
-                        TranslatedVi = vi,
+                        OriginalText = orig,
+                        TranslatedVi = string.IsNullOrWhiteSpace(vi) ? orig : vi,
                         IsButton = isBtn
                     });
+                }
+            }
+
+            // Hard post-validation guard: if Vision lazily echoed foreign text into "vi", force-translate it!
+            if (lang != "vi" && items.Count > 0)
+            {
+                var needsFix = items.Where(it => NeedsVietnameseTranslation(it.TranslatedVi, it.OriginalText)).ToList();
+                if (needsFix.Count > 0)
+                {
+                    await TranslateOverlayItemsToVietnameseAsync(settings, needsFix, ct);
                 }
             }
 
@@ -1020,6 +1055,68 @@ Respond ONLY with valid JSON:
         catch (Exception ex)
         {
             return new ScreenOverlayResult { Ok = false, Error = ex.Message };
+        }
+    }
+
+    private async Task TranslateOverlayItemsToVietnameseAsync(
+        AppSettings settings,
+        List<OverlayBubbleItem> items,
+        CancellationToken ct)
+    {
+        var reqList = items.Select((it, idx) => new
+        {
+            id = idx,
+            text = !string.IsNullOrWhiteSpace(it.OriginalText) ? it.OriginalText : it.TranslatedVi
+        }).ToList();
+
+        // 1. Fast single batch text AI translation (prefers Groq / Gemini text)
+        const string batchSys =
+            "Translate every chat message or button in the JSON array into natural, accurate Vietnamese with full diacritics (tiếng Việt có dấu). " +
+            "Preserve codes/hashes, /commands, URLs, numbers, and @mentions verbatim. " +
+            "Respond ONLY with valid JSON: {\"translations\":[{\"id\":0,\"vi\":\"...\"}]}.";
+
+        var batchJson = JsonSerializer.Serialize(reqList);
+        var ai = await CallAiWithFailoverAsync(settings, batchSys, batchJson, 0.15, 900, true, ct);
+        if (ai.Ok && !string.IsNullOrWhiteSpace(ai.Content))
+        {
+            try
+            {
+                var clean = CleanModelOutput(ai.Content);
+                using var doc = JsonDocument.Parse(clean);
+                if (doc.RootElement.TryGetProperty("translations", out var tArr) && tArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var row in tArr.EnumerateArray())
+                    {
+                        if (row.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number &&
+                            idEl.TryGetInt32(out var id) && id >= 0 && id < items.Count)
+                        {
+                            var vi = (GetStr(row, "vi") ?? string.Empty).Trim();
+                            if (!string.IsNullOrWhiteSpace(vi) && !ForeignScriptRegex.IsMatch(vi))
+                            {
+                                items[id].TranslatedVi = vi;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Fall through to Google per-item rescue
+            }
+        }
+
+        // 2. Per-item Google Translate fallback for anything STILL containing foreign script / untranslated
+        foreach (var it in items)
+        {
+            if (NeedsVietnameseTranslation(it.TranslatedVi, it.OriginalText))
+            {
+                var src = !string.IsNullOrWhiteSpace(it.OriginalText) ? it.OriginalText : it.TranslatedVi;
+                var (gVi, _) = await GoogleTranslateAsync(src, "auto", "vi", ct);
+                if (!string.IsNullOrWhiteSpace(gVi))
+                {
+                    it.TranslatedVi = gVi;
+                }
+            }
         }
     }
 

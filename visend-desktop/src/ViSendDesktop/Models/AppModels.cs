@@ -138,6 +138,7 @@ public sealed class OverlayBubbleItem
     public int PxY { get; set; }
     public int PxWidth { get; set; }
     public int PxHeight { get; set; }
+    public string OriginalText { get; set; } = string.Empty;
     public string TranslatedVi { get; set; } = string.Empty;
     public bool IsButton { get; set; }
     public byte FillR { get; set; } = 25;
