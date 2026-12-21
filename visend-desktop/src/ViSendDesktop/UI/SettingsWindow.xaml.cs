@@ -29,6 +29,11 @@ public partial class SettingsWindow : Window
     public SettingsWindow(TranslationEngine engine, SettingsStore store, AppSettings settings)
     {
         InitializeComponent();
+        try
+        {
+            Icon = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Assets/visend.ico"));
+        }
+        catch { }
         _engine = engine;
         _store = store;
         _settings = settings;
@@ -74,6 +79,8 @@ public partial class SettingsWindow : Window
         SelectByTag(DefaultPronounCombo, s.DefaultPronoun);
 
         FallbackGoogleCheck.IsChecked = s.FallbackToGoogle;
+        AutoDetectChatCheck.IsChecked = s.AutoDetectOnChatSwitch;
+        SyncClipboardLangCheck.IsChecked = s.SyncLangFromClipboard;
         AutoSendAltEnterCheck.IsChecked = s.AutoSendOnAltEnter;
         ShowDockCheck.IsChecked = s.ShowFloatingDock;
         StartupCheck.IsChecked = s.StartWithWindows;
@@ -191,6 +198,8 @@ public partial class SettingsWindow : Window
         _settings.DefaultPronoun = (DefaultPronounCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
 
         _settings.FallbackToGoogle = FallbackGoogleCheck.IsChecked == true;
+        _settings.AutoDetectOnChatSwitch = AutoDetectChatCheck.IsChecked == true;
+        _settings.SyncLangFromClipboard = SyncClipboardLangCheck.IsChecked == true;
         _settings.AutoSendOnAltEnter = AutoSendAltEnterCheck.IsChecked == true;
         _settings.ShowFloatingDock = ShowDockCheck.IsChecked == true;
 
@@ -210,6 +219,21 @@ public partial class SettingsWindow : Window
         _store.Save(_settings);
         SaveNoticeText.Text = "✓ Đã lưu & áp dụng ngay!";
         SettingsSaved?.Invoke(_settings);
+    }
+
+    private void CreateShortcutBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var (ok, info) = Native.ShortcutHelper.CreateDesktopShortcut();
+        if (ok)
+        {
+            SaveNoticeText.Foreground = new SolidColorBrush(Color.FromRgb(0x22, 0xC5, 0x5E));
+            SaveNoticeText.Text = "✓ Đã tạo biểu tượng ViSend Desktop ngoài màn hình chính!";
+        }
+        else
+        {
+            SaveNoticeText.Foreground = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
+            SaveNoticeText.Text = $"Lỗi tạo shortcut: {info}";
+        }
     }
 
     private void CloseBtn_Click(object sender, RoutedEventArgs e) => Hide();

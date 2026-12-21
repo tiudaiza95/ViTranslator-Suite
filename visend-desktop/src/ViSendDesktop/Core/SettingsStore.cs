@@ -40,6 +40,24 @@ public sealed class SettingsStore
             if (File.Exists(FilePath))
             {
                 var json = File.ReadAllText(FilePath);
+                int diskSchemaVersion = 1;
+                using (var doc = JsonDocument.Parse(json))
+                {
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var prop in doc.RootElement.EnumerateObject())
+                        {
+                            if (prop.Name.Equals(nameof(AppSettings.SettingsSchemaVersion), StringComparison.OrdinalIgnoreCase) &&
+                                prop.Value.ValueKind == JsonValueKind.Number &&
+                                prop.Value.TryGetInt32(out var v))
+                            {
+                                diskSchemaVersion = v;
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOpts);
                 if (loaded != null)
                 {
@@ -48,6 +66,17 @@ public sealed class SettingsStore
                     loaded.AutoEnterWhitelist ??= new List<string>();
                     loaded.RecentHistory ??= new List<HistoryItem>();
                     loaded.Snippets ??= new List<string>();
+                    if (diskSchemaVersion < 2)
+                    {
+                        if (string.Equals(loaded.DefaultTargetLang, "en", StringComparison.OrdinalIgnoreCase) &&
+                            loaded.AppProfiles.Count == 0)
+                        {
+                            loaded.DefaultTargetLang = "auto";
+                        }
+                        loaded.AutoDetectOnChatSwitch = true;
+                        loaded.SyncLangFromClipboard = true;
+                        loaded.SettingsSchemaVersion = 2;
+                    }
                     return loaded;
                 }
             }

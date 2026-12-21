@@ -1,8 +1,14 @@
-# ViSend Desktop v1.0
+# ViSend Desktop v1.1
 
-Ứng dụng Windows chạy ngầm siêu nhẹ ở khay hệ thống (System Tray), mang tính năng **`⚡ Việt→Gửi`** và **`✍️ Soạn & Dịch`** lên **mọi phần mềm Desktop trên Windows** (Telegram Desktop, Discord, WhatsApp, Slack, Zalo, WeChat, Gmail, game PC...).
+Ứng dụng Windows chạy ngầm siêu nhẹ ở khay hệ thống (System Tray), mang tính năng **`⚡ Việt→Gửi`**, **tự động nhận diện ngôn ngữ theo từng đoạn chat**, và **`✍️ Soạn & Dịch`** lên **mọi phần mềm Desktop trên Windows** (Telegram Desktop, Discord, WhatsApp, Slack, Zalo, WeChat, Gmail, game PC...).
 
 ## Tính năng chính
+- **Tự động nhận diện ngôn ngữ theo đoạn chat (`AUTO · ZH / EN / JA / ...`)**:
+  - Hỗ trợ cả **Telegram Desktop (Qt6)** (nơi UI Automation không đọc được chữ) bằng **Vision AI (`Gemini Flash Lite` / `Groq qwen/qwen3.8-27b`)** trên vùng tin nhắn trung tâm kết hợp **cache theo hash tiêu đề chat** (lần sau chuyển lại chat cũ tốn **0 lượt API**).
+  - Hỗ trợ đọc **UI Automation** (0 lượt API) cho các app Electron/WinUI (Discord, Slack...).
+  - **Đồng bộ thụ động qua Clipboard**: Copy bất kỳ tin nhắn ngoại ngữ nào (`Ctrl+C`) hoặc dùng `Ctrl+Shift+Q` là thanh công cụ tự nhảy sang ngôn ngữ đó ngay lập tức (**0 lượt API**).
+  - Nếu đang ở đoạn chat **tiếng Việt** trong chế độ Auto-Enter, AI tự nhận diện và giữ nguyên tiếng Việt không dịch nhầm.
+- **Biểu tượng riêng & Shortcut ngoài Desktop**: Icon `ViSend` đa độ phân giải (`16–256px`) nhúng sẵn vào `ViSendDesktop.exe`, có nút **`🖥️ Tạo biểu tượng ngoài Desktop`** trong Cài đặt & menu khay hệ thống.
 - **`⚡ Việt→Gửi` tại chỗ (`Alt + Enter`)**: Gõ câu tiếng Việt ngay trong ô chat bất kỳ app nào → bấm `Alt + Enter` → tự động dịch chuẩn văn phong bản xứ bằng Groq / Gemini → dán đè & nhấn Enter gửi luôn (hoặc `Ctrl + Shift + Enter` để chỉ dán mà chưa gửi).
 - **Chế độ Auto-Enter (`Ctrl + Alt + V`)**: Khi bật trên thanh nổi hoặc khay hệ thống, chỉ cần nhấn phím `Enter` bình thường trong Telegram Desktop / Discord / WhatsApp / Zalo là tự nhận diện nếu bạn đang gõ tiếng Việt thì tự dịch & gửi; còn nếu bạn gõ tiếng Anh/URL/lệnh `/start` thì gửi thẳng như bình thường.
 - **`✍️ Soạn & Dịch` (`Ctrl + Shift + Y`)**: Bảng soạn thảo nổi với **Bản 1 (Chuẩn)**, **Bản 2 (Ngắn)**, **`🔍 Nghĩa thật`** (dịch ngược trung thực để kiểm tra trước khi gửi), tinh chỉnh 1 chạm (`Ngắn hơn`, `Bản xứ hơn`, `Ấm áp hơn`, `Lịch sự hơn`, `Cách khác`), ghim cửa sổ và nhớ ngôn ngữ đích riêng cho từng app.
@@ -21,8 +27,8 @@
 
 ## Build & Chạy từ mã nguồn (.NET 8 Windows)
 ```powershell
-.\build.ps1
-# Hoặc đóng gói thành 1 file ViSendDesktop.exe portable (không cần cài .NET trước):
-.\build.ps1 -SingleFile
+.\build.ps1 -CreateShortcut
+# Hoặc đóng gói thành 1 file ViSendDesktop.exe portable + tạo icon ngoài Desktop:
+.\build.ps1 -SingleFile -CreateShortcut
 ```
 > Cấu hình và API Key được lưu cục bộ tại `%APPDATA%\ViSendDesktop\settings.json`.

@@ -65,6 +65,51 @@ internal static class Program
                     };
                 }
 
+                if (body.Contains("image_url"))
+                {
+                    if (Mode == "vision_vi")
+                    {
+                        return GroqJson(new
+                        {
+                            detectedLang = "vi",
+                            confidence = 0.95,
+                            skipAsVietnamese = true,
+                            chatName = "Em trai",
+                            lastIncoming = "Dạ em học c1 825km á anh",
+                            best = "Chào em",
+                            alt = "",
+                            backVi = "Chào em",
+                            altBackVi = "",
+                            note = "",
+                            warning = ""
+                        });
+                    }
+                    if (body.Contains("Detect the language") || body.Contains("Identify the partner"))
+                    {
+                        return GroqJson(new
+                        {
+                            lang = "zh-CN",
+                            chatName = "星驰管家",
+                            lastIncoming = "你好，欢迎加入群组！",
+                            confidence = 0.96
+                        });
+                    }
+                    return GroqJson(new
+                    {
+                        detectedLang = "zh-CN",
+                        confidence = 0.96,
+                        skipAsVietnamese = false,
+                        chatName = "星驰管家",
+                        lastIncoming = "你好，欢迎加入群组！",
+                        best = "你好，谢谢！",
+                        alt = "谢谢！",
+                        backVi = "Xin chào, cảm ơn!",
+                        altBackVi = "Cảm ơn!",
+                        note = "",
+                        warning = ""
+                    });
+                }
+
                 if (sys.Contains("REFINE TASK"))
                 {
                     return GroqJson(new
@@ -120,6 +165,37 @@ internal static class Program
                     {
                         Content = new StringContent("Quota exceeded. Please try again in 30s.")
                     };
+                }
+
+                if (body.Contains("inlineData"))
+                {
+                    var gemPayload = body.Contains("Identify the partner")
+                        ? JsonSerializer.Serialize(new
+                        {
+                            lang = "zh-CN",
+                            chatName = "星驰管家",
+                            lastIncoming = "你好，欢迎加入群组！",
+                            confidence = 0.97
+                        })
+                        : JsonSerializer.Serialize(new
+                        {
+                            detectedLang = "zh-CN",
+                            confidence = 0.96,
+                            skipAsVietnamese = false,
+                            best = "你好！(Gemini Vision)",
+                            alt = "你好",
+                            backVi = "Xin chào!",
+                            altBackVi = "Chào",
+                            note = "",
+                            warning = ""
+                        });
+                    return JsonResp(HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        candidates = new[]
+                        {
+                            new { content = new { parts = new[] { new { text = gemPayload } } } }
+                        }
+                    }));
                 }
 
                 var payload = JsonSerializer.Serialize(new
@@ -263,7 +339,7 @@ internal static class Program
         {
             var store = new SettingsStore(tempFile);
             var cfg = store.Load();
-            Assert(cfg.GroqApiKey == string.Empty && cfg.DefaultTargetLang == "en", "Default sanitized settings");
+            Assert(cfg.GroqApiKey == string.Empty && cfg.DefaultTargetLang == "auto", "Default sanitized settings (v2 auto)");
             SettingsStore.SetAppTargetLang(cfg, "Telegram", "zh-CN");
             SettingsStore.SetAppPronoun(cfg, "Telegram", "anh_em");
             SettingsStore.RecordHistory(cfg, "Xin chào", "你好", "Xin chào", "zh-CN");
@@ -271,14 +347,77 @@ internal static class Program
 
             var reloaded = store.Load();
             Assert(SettingsStore.GetEffectiveTargetLang(reloaded, "Telegram") == "zh-CN", "Per-app target lang persisted");
-            Assert(SettingsStore.GetEffectiveTargetLang(reloaded, "Discord") == "en", "Fallback to default lang");
+            Assert(SettingsStore.GetEffectiveTargetLang(reloaded, "Discord") == "auto", "Fallback to default auto lang");
             Assert(SettingsStore.GetEffectivePronoun(reloaded, "Telegram") == "anh_em", "Per-app pronoun persisted");
             Assert(reloaded.RecentHistory.Count == 1 && reloaded.RecentHistory[0].Foreign == "你好", "History persisted");
+
+            // Schema v1 -> v2 migration test
+            File.WriteAllText(tempFile, "{\"DefaultTargetLang\":\"en\",\"AppProfiles\":{}}");
+            var migrated = store.Load();
+            Assert(migrated.SettingsSchemaVersion == 2 && migrated.DefaultTargetLang == "auto" &&
+                   migrated.AutoDetectOnChatSwitch && migrated.SyncLangFromClipboard, "v1 -> v2 migration");
         }
         finally
         {
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
         }
+        Console.WriteLine("   OK");
+
+        Console.WriteLine("6. Testing 15-lang detector, perceptual hash cache, Vision AI & embedded icon...");
+        Assert(LanguageDetector.DetectLanguage("你好，欢迎加入群组！请点击下方按钮领取奖励。").Lang == "zh-CN", "Detect zh-CN");
+        Assert(LanguageDetector.DetectLanguage("歡迎加入我們的社群，請點擊按鈕領取獎勵！").Lang == "zh-TW", "Detect zh-TW");
+        Assert(LanguageDetector.DetectLanguage("こんにちは！よろしくお願いします。").Lang == "ja", "Detect ja");
+        Assert(LanguageDetector.DetectLanguage("안녕하세요! 반갑습니다.").Lang == "ko", "Detect ko");
+        Assert(LanguageDetector.DetectLanguage("Привет! Как дела в группе?").Lang == "ru", "Detect ru");
+        Assert(LanguageDetector.DetectLanguage("Привіт! Як справи в Україні?").Lang == "uk", "Detect uk");
+        Assert(LanguageDetector.DetectLanguage("สวัสดีครับ ยินดีต้อนรับเข้าสู่กลุ่ม").Lang == "th", "Detect th");
+        Assert(LanguageDetector.DetectLanguage("مرحباً بكم في مجموعتنا الرسمية").Lang == "ar", "Detect ar");
+        Assert(LanguageDetector.DetectLanguage("Welcome to the group, please check!").Lang == "en", "Detect en");
+        Assert(LanguageDetector.DetectLanguage("Dạ em học c1 825km á anh").Lang == "vi", "Detect vi");
+        Assert(LanguageDetector.DetectLanguage("Selamat datang di grup resmi kami!").Lang == "id", "Detect id");
+        Assert(LanguageDetector.DetectLanguage("¡Hola amigos! Bienvenidos al grupo.").Lang == "es", "Detect es");
+        Assert(LanguageDetector.DetectLanguage("Bonjour à tous ! Bienvenue dans le groupe.").Lang == "fr", "Detect fr");
+        Assert(LanguageDetector.DetectLanguage("Hallo zusammen! Willkommen in der Gruppe.").Lang == "de", "Detect de");
+        Assert(LanguageDetector.DetectLanguage("Merhaba arkadaşlar! Hoş geldiniz.").Lang == "tr", "Detect tr");
+
+        var bytesA = new byte[64];
+        var bytesB = new byte[64];
+        for (int i = 0; i < 64; i++) { bytesA[i] = i >= 32 ? (byte)200 : (byte)40; bytesB[i] = bytesA[i]; }
+        bytesB[0] = 200; // flip 1 bit
+        ulong hA = ScreenChatCapture.ComputePerceptualHash(bytesA);
+        ulong hB = ScreenChatCapture.ComputePerceptualHash(bytesB);
+        Assert(ScreenChatCapture.HammingDistance(hA, hB) == 1, "Hamming distance == 1");
+
+        var chatCache = new ChatContextDetector();
+        chatCache.Record("Telegram", hA, "zh-CN", "星驰管家", "你好", 0.96, nowMs: 1000);
+        Assert(chatCache.TryGetCached("Telegram", hB, out var hit, nowMs: 2000) && hit!.Lang == "zh-CN", "Fuzzy cache hit (dist 1)");
+        ulong hFar = ~hA;
+        Assert(!chatCache.TryGetCached("Telegram", hFar, out _, nowMs: 2000), "Cache miss (dist 64)");
+
+        // Gemini Vision preferred when Gemini key present
+        handler.Mode = "ok";
+        var sGemVis = new AppSettings { GroqApiKey = "gsk_vis", GeminiApiKey = "AIzaVis", Engine = "auto" };
+        var gemVis = await engine.DetectChatContextFromImageAsync(sGemVis, "AAAA");
+        Assert(gemVis.Ok && gemVis.Engine == "gemini" && gemVis.DetectedLang == "zh-CN", "Gemini Vision preferred");
+
+        // Groq Vision fallback when no Gemini key
+        var sGroqVis = new AppSettings { GroqApiKey = "gsk_vis_only", GeminiApiKey = "", Engine = "auto" };
+        var groqVis = await engine.DetectChatContextFromImageAsync(sGroqVis, "AAAA");
+        Assert(groqVis.Ok && groqVis.Engine == "groq" && groqVis.DetectedLang == "zh-CN", "Groq Vision fallback");
+
+        // Single-call Vision + Translate (foreign zh-CN & Vietnamese skip)
+        var vOutZh = await engine.TranslateOutgoingWithVisionAsync(sGroqVis, "Xin chào, cảm ơn!", "AAAA", "casual", "auto");
+        Assert(vOutZh.Ok && !vOutZh.SkipAsVietnamese && vOutZh.DetectedChatLang == "zh-CN" && vOutZh.Best.Contains("你好"), "Vision+Translate zh-CN");
+
+        handler.Mode = "vision_vi";
+        var vOutVi = await engine.TranslateOutgoingWithVisionAsync(sGroqVis, "Chào em", "AAAA", "casual", "auto");
+        Assert(vOutVi.Ok && vOutVi.SkipAsVietnamese && vOutVi.DetectedChatLang == "vi" && vOutVi.Best == "Chào em", "Vision+Translate skips vi chat");
+
+        // Embedded ICO header verification
+        var icoPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\..\src\ViSendDesktop\Assets\visend.ico"));
+        Assert(File.Exists(icoPath), "visend.ico exists at " + icoPath);
+        var icoBytes = File.ReadAllBytes(icoPath);
+        Assert(icoBytes.Length > 1000 && icoBytes[0] == 0x00 && icoBytes[1] == 0x00 && icoBytes[2] == 0x01 && icoBytes[3] == 0x00, "Valid ICO header");
         Console.WriteLine("   OK");
 
         Console.WriteLine("\nALL VISEND DESKTOP TESTS PASSED!");

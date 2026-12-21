@@ -43,6 +43,7 @@ public sealed class HistoryItem
 
 public sealed class AppSettings
 {
+    public int SettingsSchemaVersion { get; set; } = 2;
     public bool Enabled { get; set; } = true;
     public string Engine { get; set; } = "auto"; // auto | gemini | groq | google
     public string GroqApiKey { get; set; } = string.Empty;
@@ -51,13 +52,15 @@ public sealed class AppSettings
     public string GeminiModel { get; set; } = "gemini-2.5-flash";
     public bool FallbackToGoogle { get; set; } = true;
 
-    public string DefaultTargetLang { get; set; } = "en";
+    public string DefaultTargetLang { get; set; } = "auto";
     public string DefaultVibe { get; set; } = "casual";
     public string DefaultPronoun { get; set; } = "auto";
     public string CustomGlossary { get; set; } = string.Empty;
 
     public bool AutoSendOnAltEnter { get; set; } = true;
     public bool AutoEnterModeEnabled { get; set; } = false;
+    public bool AutoDetectOnChatSwitch { get; set; } = true;
+    public bool SyncLangFromClipboard { get; set; } = true;
     public bool ShowFloatingDock { get; set; } = true;
     public bool StudioPinned { get; set; } = true;
     public bool StartWithWindows { get; set; } = false;
@@ -105,7 +108,21 @@ public sealed class OutgoingResult
     public string Engine { get; set; } = "google";
     public string ModelUsed { get; set; } = string.Empty;
     public string TargetCode { get; set; } = "en";
+    public string DetectedChatLang { get; set; } = string.Empty;
+    public bool SkipAsVietnamese { get; set; }
     public string StatusNote { get; set; } = string.Empty;
+    public string Error { get; set; } = string.Empty;
+}
+
+public sealed class ChatVisionContext
+{
+    public bool Ok { get; set; }
+    public string DetectedLang { get; set; } = "en";
+    public string ChatName { get; set; } = string.Empty;
+    public string LastIncoming { get; set; } = string.Empty;
+    public double Confidence { get; set; }
+    public string Engine { get; set; } = string.Empty;
+    public string ModelUsed { get; set; } = string.Empty;
     public string Error { get; set; } = string.Empty;
 }
 
@@ -147,6 +164,7 @@ public static class Catalog
 {
     public static readonly IReadOnlyList<TargetLanguageOption> TargetLanguages = new List<TargetLanguageOption>
     {
+        new("auto", "AUTO", "Auto Detect", "Tự động theo đoạn chat"),
         new("en", "EN", "English", "Tiếng Anh"),
         new("zh-CN", "ZH", "Simplified Chinese", "Trung Giản thể"),
         new("zh-TW", "TW", "Traditional Chinese", "Trung Phồn thể"),

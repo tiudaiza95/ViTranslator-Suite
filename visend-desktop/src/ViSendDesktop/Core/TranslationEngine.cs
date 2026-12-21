@@ -761,6 +761,359 @@ Respond ONLY with valid JSON:
         }
     }
 
+    public async Task<ChatVisionContext> DetectChatContextFromImageAsync(
+        AppSettings settings,
+        string jpegBase64,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(jpegBase64))
+        {
+            return new ChatVisionContext { Ok = false, Error = "Empty image" };
+        }
+
+        const string systemPrompt =
+            "Detect the language of the INCOMING message bubbles in the center conversation pane of this chat screenshot. " +
+            "STRICTLY IGNORE app UI menus/buttons/labels (e.g., Vietnamese labels like 'Tìm kiếm', 'Nhập tin nhắn', 'Nhắn tin', 'Tắt âm', timestamps, left chat list, right profile panel). " +
+            "Respond ONLY with valid JSON: " +
+            "{\"lang\":\"en|zh-CN|zh-TW|ja|ko|ru|uk|id|th|ar|es|fr|de|pt|tr|vi\",\"chatName\":\"name in chat header if visible\",\"lastIncoming\":\"short quote from latest incoming message\",\"confidence\":0.92}. " +
+            "If no incoming messages are visible, infer from the chat header name or return \"lang\":\"auto\",\"confidence\":0.0.";
+
+        var ai = await CallVisionAiAsync(
+            settings,
+            systemPrompt,
+            "Identify the partner's language from the incoming messages in this chat pane.",
+            jpegBase64,
+            0.0,
+            160,
+            ct);
+
+        if (!ai.Ok || string.IsNullOrWhiteSpace(ai.Content))
+        {
+            return new ChatVisionContext { Ok = false, Error = ai.Error ?? "Vision AI unavailable" };
+        }
+
+        try
+        {
+            var json = CleanModelOutput(ai.Content);
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            var lang = LanguageDetector.NormalizeLangCode(GetStr(r, "lang"));
+            double conf = 0.85;
+            if (r.TryGetProperty("confidence", out var cEl) && cEl.ValueKind == JsonValueKind.Number)
+            {
+                conf = cEl.GetDouble();
+            }
+
+            return new ChatVisionContext
+            {
+                Ok = true,
+                DetectedLang = lang,
+                ChatName = (GetStr(r, "chatName") ?? string.Empty).Trim(),
+                LastIncoming = (GetStr(r, "lastIncoming") ?? string.Empty).Trim(),
+                Confidence = Math.Clamp(conf, 0.0, 1.0),
+                Engine = ai.Engine,
+                ModelUsed = ai.ModelUsed
+            };
+        }
+        catch (Exception ex)
+        {
+            return new ChatVisionContext { Ok = false, Error = ex.Message };
+        }
+    }
+
+    public async Task<OutgoingResult> TranslateOutgoingWithVisionAsync(
+        AppSettings settings,
+        string viText,
+        string jpegBase64,
+        string vibe,
+        string pronounMode,
+        CancellationToken ct = default)
+    {
+        var trimmed = (viText ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return new OutgoingResult { Ok = false, Error = "Chưa có nội dung tiếng Việt." };
+        }
+
+        if (!string.IsNullOrWhiteSpace(jpegBase64) && !settings.Engine.Equals("google", StringComparison.OrdinalIgnoreCase))
+        {
+            var glossary = GlossaryParser.BuildGlossaryBlock(settings.CustomGlossary);
+            var pronoun = GlossaryParser.BuildPronounInstruction(pronounMode);
+
+            var systemPrompt = $@"Look at the INCOMING chat messages in the center conversation pane of this screenshot (ignore Vietnamese UI labels like 'Tìm kiếm', 'Nhập tin nhắn', 'Nhắn tin', timestamps, sidebars, and profile panels).
+TASK:
+1. Detect the partner's language (""detectedLang"") and confidence (0..1).
+2. If the partner's incoming messages are clearly Vietnamese (confidence >= 0.75), set ""skipAsVietnamese"": true and echo the original text in ""best"".
+3. Otherwise, translate the user's Vietnamese draft into COMPLETELY NATURAL, native-sounding text in ""detectedLang"", matching the conversation context.
+TARGET VIBE: {GetVibeDescription(vibe)}
+{pronoun}{glossary}
+
+Respond ONLY with valid JSON:
+{{""detectedLang"":""en|zh-CN|zh-TW|ja|ko|ru|uk|id|th|ar|es|fr|de|pt|tr|vi"",""confidence"":0.92,""skipAsVietnamese"":false,""chatName"":""..."",""lastIncoming"":""..."",""best"":""..."",""alt"":""shorter alternative"",""backVi"":""HONEST Vietnamese back-translation of best"",""altBackVi"":""honest Vietnamese back-translation of alt"",""note"":"""",""warning"":""""}}.";
+
+            var ai = await CallVisionAiAsync(
+                settings,
+                systemPrompt,
+                $"Vietnamese draft to translate & send:\n{trimmed}",
+                jpegBase64,
+                0.25,
+                750,
+                ct);
+
+            if (ai.Ok && !string.IsNullOrWhiteSpace(ai.Content))
+            {
+                try
+                {
+                    var json = CleanModelOutput(ai.Content);
+                    using var doc = JsonDocument.Parse(json);
+                    var r = doc.RootElement;
+                    var detected = LanguageDetector.NormalizeLangCode(GetStr(r, "detectedLang"));
+                    double conf = r.TryGetProperty("confidence", out var cEl) && cEl.ValueKind == JsonValueKind.Number
+                        ? cEl.GetDouble()
+                        : 0.85;
+                    bool skipVi = r.TryGetProperty("skipAsVietnamese", out var sEl) &&
+                                  sEl.ValueKind == JsonValueKind.True;
+
+                    if ((skipVi || detected == "vi") && conf >= 0.75)
+                    {
+                        return new OutgoingResult
+                        {
+                            Ok = true,
+                            Best = trimmed,
+                            DetectedChatLang = "vi",
+                            TargetCode = "vi",
+                            SkipAsVietnamese = true,
+                            Engine = ai.Engine,
+                            ModelUsed = ai.ModelUsed
+                        };
+                    }
+
+                    var targetCode = detected == "auto" ? "en" : detected;
+                    var best = GetStr(r, "best") ?? GetStr(r, "translated") ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(best))
+                    {
+                        return new OutgoingResult
+                        {
+                            Ok = true,
+                            Best = best.Trim(),
+                            Alt = (GetStr(r, "alt") ?? string.Empty).Trim(),
+                            BackVi = (GetStr(r, "backVi") ?? string.Empty).Trim(),
+                            AltBackVi = (GetStr(r, "altBackVi") ?? string.Empty).Trim(),
+                            Note = (GetStr(r, "note") ?? string.Empty).Trim(),
+                            Warning = (GetStr(r, "warning") ?? string.Empty).Trim(),
+                            DetectedChatLang = targetCode,
+                            TargetCode = targetCode,
+                            Engine = ai.Engine,
+                            ModelUsed = ai.ModelUsed
+                        };
+                    }
+                }
+                catch
+                {
+                    // Fall through to standard translation
+                }
+            }
+        }
+
+        return await TranslateOutgoingAsync(settings, trimmed, "en", vibe, pronounMode, null, ct);
+    }
+
+    private async Task<AiCallResult> CallVisionAiAsync(
+        AppSettings settings,
+        string systemPrompt,
+        string userPrompt,
+        string jpegBase64,
+        double temperature,
+        int maxTokens,
+        CancellationToken ct)
+    {
+        var geminiKeys = ParseApiKeys(settings.GeminiApiKey);
+        var groqKeys = ParseApiKeys(settings.GroqApiKey);
+
+        // Prefer Gemini Vision first to preserve Groq's tighter daily RPD for text translations
+        var geminiModels = new List<string>();
+        void AddGem(string? m)
+        {
+            if (!string.IsNullOrWhiteSpace(m) && !geminiModels.Contains(m, StringComparer.OrdinalIgnoreCase))
+                geminiModels.Add(m.Trim());
+        }
+        AddGem("gemini-2.5-flash-lite");
+        AddGem(settings.GeminiModel);
+        AddGem("gemini-2.5-flash");
+        AddGem("gemini-2.0-flash");
+
+        string? lastErr = null;
+
+        foreach (var key in geminiKeys)
+        {
+            foreach (var model in geminiModels)
+            {
+                var slot = $"gemini:{key}:{model}";
+                if (_tracker.IsBlocked(slot)) continue;
+                var r = await CallGeminiVisionSingleAsync(key, model, systemPrompt, userPrompt, jpegBase64, temperature, maxTokens, ct);
+                if (r.Ok) return r;
+                lastErr = r.Error;
+                if (r.StatusNote == "invalid_key") break;
+            }
+        }
+
+        // Groq multimodal vision (verified live on qwen/qwen3.8-27b)
+        const string groqVisionModel = "qwen/qwen3.8-27b";
+        foreach (var key in groqKeys)
+        {
+            var slot = $"groq:{key}:{groqVisionModel}";
+            if (_tracker.IsBlocked(slot)) continue;
+            var r = await CallGroqVisionSingleAsync(key, groqVisionModel, systemPrompt, userPrompt, jpegBase64, temperature, maxTokens, ct);
+            if (r.Ok) return r;
+            lastErr = r.Error;
+        }
+
+        return new AiCallResult(false, string.Empty, "none", string.Empty, "vision_unavailable", lastErr ?? "No vision model available");
+    }
+
+    private async Task<AiCallResult> CallGeminiVisionSingleAsync(
+        string apiKey,
+        string model,
+        string systemPrompt,
+        string userPrompt,
+        string jpegBase64,
+        double temperature,
+        int maxTokens,
+        CancellationToken ct)
+    {
+        var slot = $"gemini:{apiKey}:{model}";
+        var url = $"{GeminiApiBase}/models/{Uri.EscapeDataString(model)}:generateContent?key={Uri.EscapeDataString(apiKey)}";
+
+        var payload = new
+        {
+            systemInstruction = new { parts = new[] { new { text = systemPrompt } } },
+            contents = new[]
+            {
+                new
+                {
+                    role = "user",
+                    parts = new object[]
+                    {
+                        new { text = userPrompt },
+                        new { inlineData = new { mimeType = "image/jpeg", data = jpegBase64 } }
+                    }
+                }
+            },
+            generationConfig = new
+            {
+                temperature,
+                maxOutputTokens = maxTokens,
+                responseMimeType = "application/json"
+            }
+        };
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+        try
+        {
+            using var resp = await _http.SendAsync(req, ct);
+            if (resp.StatusCode == (HttpStatusCode)429)
+            {
+                var errText = await resp.Content.ReadAsStringAsync(ct);
+                double retryAfter = resp.Headers.RetryAfter?.Delta?.TotalSeconds ?? 0;
+                _tracker.MarkRateLimited(slot, RateLimitTracker.ParseRateLimitWaitMs(errText, retryAfter));
+                return new AiCallResult(false, string.Empty, "gemini", model, "rate_limited", errText);
+            }
+            if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                _tracker.MarkAuthBlocked(slot);
+                return new AiCallResult(false, string.Empty, "gemini", model, "invalid_key", $"HTTP {(int)resp.StatusCode}");
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new AiCallResult(false, string.Empty, "gemini", model, "error", await resp.Content.ReadAsStringAsync(ct));
+            }
+
+            var rawJson = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(rawJson);
+            var parts = doc.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts");
+            var sb = new StringBuilder();
+            foreach (var p in parts.EnumerateArray())
+            {
+                if (p.TryGetProperty("text", out var t)) sb.Append(t.GetString());
+            }
+            return new AiCallResult(true, sb.ToString(), "gemini", model, string.Empty, null);
+        }
+        catch (Exception ex)
+        {
+            return new AiCallResult(false, string.Empty, "gemini", model, "error", ex.Message);
+        }
+    }
+
+    private async Task<AiCallResult> CallGroqVisionSingleAsync(
+        string apiKey,
+        string model,
+        string systemPrompt,
+        string userPrompt,
+        string jpegBase64,
+        double temperature,
+        int maxTokens,
+        CancellationToken ct)
+    {
+        var slot = $"groq:{apiKey}:{model}";
+        var payload = new Dictionary<string, object?>
+        {
+            ["model"] = model,
+            ["reasoning_effort"] = "none",
+            ["temperature"] = temperature,
+            ["max_tokens"] = maxTokens,
+            ["response_format"] = new { type = "json_object" },
+            ["messages"] = new object[]
+            {
+                new { role = "system", content = systemPrompt },
+                new
+                {
+                    role = "user",
+                    content = new object[]
+                    {
+                        new { type = "text", text = userPrompt },
+                        new { type = "image_url", image_url = new { url = $"data:image/jpeg;base64,{jpegBase64}" } }
+                    }
+                }
+            }
+        };
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, GroqChatEndpoint);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+        try
+        {
+            using var resp = await _http.SendAsync(req, ct);
+            if (resp.StatusCode == (HttpStatusCode)429)
+            {
+                var errText = await resp.Content.ReadAsStringAsync(ct);
+                double retryAfter = resp.Headers.RetryAfter?.Delta?.TotalSeconds ?? 0;
+                _tracker.MarkRateLimited(slot, RateLimitTracker.ParseRateLimitWaitMs(errText, retryAfter));
+                return new AiCallResult(false, string.Empty, "groq", model, "rate_limited", errText);
+            }
+            if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                _tracker.MarkAuthBlocked(slot);
+                return new AiCallResult(false, string.Empty, "groq", model, "invalid_key", $"HTTP {(int)resp.StatusCode}");
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new AiCallResult(false, string.Empty, "groq", model, "error", await resp.Content.ReadAsStringAsync(ct));
+            }
+
+            var rawJson = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(rawJson);
+            var content = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? string.Empty;
+            return new AiCallResult(true, content, "groq", model, string.Empty, null);
+        }
+        catch (Exception ex)
+        {
+            return new AiCallResult(false, string.Empty, "groq", model, "error", ex.Message);
+        }
+    }
+
     private static bool TryParseExplainJson(
         string raw,
         string engine,

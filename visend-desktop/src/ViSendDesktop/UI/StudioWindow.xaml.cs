@@ -25,7 +25,9 @@ public partial class StudioWindow : Window
     private IntPtr _targetHwnd = IntPtr.Zero;
     private string _targetProcessName = string.Empty;
     private string _currentVibe = "casual";
-    private string _currentTargetCode = "en";
+    private string _currentTargetCode = "auto";
+    private string _resolvedTargetCode = "en";
+    private string _currentChatName = string.Empty;
     private string _currentPronoun = "auto";
     private string _replyContext = string.Empty;
     private OutgoingResult? _lastResult;
@@ -47,6 +49,11 @@ public partial class StudioWindow : Window
         _engine = engine;
         _store = store;
         _settings = settings;
+        try
+        {
+            Icon = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Assets/visend.ico"));
+        }
+        catch { }
 
         InitCombos();
         SyncFromSettings(settings);
@@ -80,7 +87,10 @@ public partial class StudioWindow : Window
         RefreshHistoryAndSnippets();
     }
 
-    public void PrepareForTargetWindow(ActiveWindowInfo info, string? replyContext = null)
+    public void PrepareForTargetWindow(
+        ActiveWindowInfo info,
+        string? replyContext = null,
+        CachedChatContext? detectedContext = null)
     {
         if (info.Hwnd != IntPtr.Zero)
         {
@@ -91,27 +101,60 @@ public partial class StudioWindow : Window
         _currentTargetCode = SettingsStore.GetEffectiveTargetLang(_settings, _targetProcessName);
         _currentPronoun = SettingsStore.GetEffectivePronoun(_settings, _targetProcessName);
 
+        if (_currentTargetCode == "auto" && detectedContext != null && detectedContext.Lang != "auto")
+        {
+            _resolvedTargetCode = detectedContext.Lang;
+            _currentChatName = detectedContext.ChatName;
+        }
+        else if (_currentTargetCode != "auto")
+        {
+            _resolvedTargetCode = _currentTargetCode;
+            _currentChatName = detectedContext?.ChatName ?? string.Empty;
+        }
+        else
+        {
+            _resolvedTargetCode = "en";
+            _currentChatName = string.Empty;
+        }
+
         _suppressComboEvents = true;
         SelectComboByTag(TargetLangCombo, _currentTargetCode);
         SelectComboByTag(PronounCombo, _currentPronoun);
         _suppressComboEvents = false;
 
-        var langMeta = LanguageDetector.GetTargetLanguage(_currentTargetCode);
-        var appLabel = string.IsNullOrWhiteSpace(_targetProcessName) ? "Desktop" : _targetProcessName;
-        TargetAppBadge.Text = $"{appLabel} · {langMeta.ShortLabel}";
+        UpdateTargetAppBadge();
         UpdateEngineBadge();
 
-        if (!string.IsNullOrWhiteSpace(replyContext))
+        var effectiveReply = !string.IsNullOrWhiteSpace(replyContext)
+            ? replyContext
+            : (detectedContext?.LastIncoming ?? string.Empty);
+
+        if (!string.IsNullOrWhiteSpace(effectiveReply))
         {
-            _replyContext = replyContext.Trim();
-            ReplyContextText.Text = $"↩ Trả lời: \"{_replyContext}\"";
+            _replyContext = effectiveReply.Trim();
+            ReplyContextText.Text = !string.IsNullOrWhiteSpace(replyContext)
+                ? $"↩ Trả lời: \"{_replyContext}\""
+                : $"💬 Ngữ cảnh tự dò: \"{_replyContext}\"";
             ReplyContextBox.Visibility = Visibility.Visible;
         }
     }
 
-    public void OpenAndFocus(ActiveWindowInfo info, string? replyContext = null)
+    private void UpdateTargetAppBadge()
     {
-        PrepareForTargetWindow(info, replyContext);
+        var appLabel = string.IsNullOrWhiteSpace(_targetProcessName) ? "Desktop" : _targetProcessName;
+        var resolvedMeta = LanguageDetector.GetTargetLanguage(_resolvedTargetCode);
+        var langLabel = _currentTargetCode == "auto" ? $"AUTO · {resolvedMeta.ShortLabel}" : resolvedMeta.ShortLabel;
+        TargetAppBadge.Text = string.IsNullOrWhiteSpace(_currentChatName)
+            ? $"{appLabel} · {langLabel}"
+            : $"{appLabel} · {_currentChatName} · {resolvedMeta.ShortLabel}";
+    }
+
+    public void OpenAndFocus(
+        ActiveWindowInfo info,
+        string? replyContext = null,
+        CachedChatContext? detectedContext = null)
+    {
+        PrepareForTargetWindow(info, replyContext, detectedContext);
 
         if (!IsVisible)
         {
@@ -199,8 +242,32 @@ public partial class StudioWindow : Window
         SetBusy(true, "Đang dịch...");
         try
         {
-            var res = await _engine.TranslateOutgoingAsync(
-                _settings, text, _currentTargetCode, _currentVibe, _currentPronoun, _replyContext, ct);
+            OutgoingResult res;
+            if (_currentTargetCode == "auto" && _targetHwnd != IntPtr.Zero && string.IsNullOrWhiteSpace(_replyContext))
+            {
+                var jpeg = ScreenChatCapture.CaptureChatPaneJpegBase64(_targetHwnd);
+                if (!string.IsNullOrWhiteSpace(jpeg))
+                {
+                    res = await _engine.TranslateOutgoingWithVisionAsync(
+                        _settings, text, jpeg, _currentVibe, _currentPronoun, ct);
+                    if (res.Ok && !string.IsNullOrWhiteSpace(res.TargetCode) && res.TargetCode != "auto")
+                    {
+                        _resolvedTargetCode = res.TargetCode;
+                        UpdateTargetAppBadge();
+                    }
+                }
+                else
+                {
+                    res = await _engine.TranslateOutgoingAsync(
+                        _settings, text, _resolvedTargetCode, _currentVibe, _currentPronoun, _replyContext, ct);
+                }
+            }
+            else
+            {
+                var langToUse = _currentTargetCode == "auto" ? _resolvedTargetCode : _currentTargetCode;
+                res = await _engine.TranslateOutgoingAsync(
+                    _settings, text, langToUse, _currentVibe, _currentPronoun, _replyContext, ct);
+            }
 
             if (ct.IsCancellationRequested) return null;
             DisplayResult(res);
@@ -293,12 +360,13 @@ public partial class StudioWindow : Window
         }
         if (string.IsNullOrEmpty(outText)) return;
 
+        var effectiveCode = _currentTargetCode == "auto" ? _resolvedTargetCode : _currentTargetCode;
         SettingsStore.RecordHistory(
             _settings,
             ViInputBox.Text.Trim(),
             outText,
             BackViRun.Text,
-            _currentTargetCode);
+            effectiveCode);
         _store.Save(_settings);
         RefreshHistoryAndSnippets();
 
@@ -317,7 +385,7 @@ public partial class StudioWindow : Window
         await ClipboardBridge.PasteTextAsync(outText, pressEnterAfter, prevClip);
 
         ToastRequested?.Invoke(
-            pressEnterAfter ? $"✓ Đã dịch & gửi ({LanguageDetector.GetTargetLanguage(_currentTargetCode).ShortLabel})" : "✓ Đã chèn bản dịch vào app",
+            pressEnterAfter ? $"✓ Đã dịch & gửi ({LanguageDetector.GetTargetLanguage(effectiveCode).ShortLabel})" : "✓ Đã chèn bản dịch vào app",
             string.IsNullOrWhiteSpace(BackViRun.Text) ? null : $"🔍 Nghĩa thật: {BackViRun.Text}",
             false);
     }
@@ -450,12 +518,13 @@ public partial class StudioWindow : Window
         SetBusy(true, "Đang chỉnh...");
         try
         {
+            var effectiveCode = _currentTargetCode == "auto" ? _resolvedTargetCode : _currentTargetCode;
             var res = await _engine.RefineOutgoingAsync(
                 _settings,
                 ForeignOutBox.Text.Trim(),
                 ViInputBox.Text.Trim(),
                 instruction,
-                _currentTargetCode,
+                effectiveCode,
                 _currentVibe);
             DisplayResult(res);
         }
@@ -484,12 +553,11 @@ public partial class StudioWindow : Window
         if (TargetLangCombo.SelectedItem is ComboBoxItem { Tag: string code })
         {
             _currentTargetCode = code;
+            if (code != "auto") _resolvedTargetCode = code;
             SettingsStore.SetAppTargetLang(_settings, _targetProcessName, code);
             _store.Save(_settings);
 
-            var langMeta = LanguageDetector.GetTargetLanguage(code);
-            var appLabel = string.IsNullOrWhiteSpace(_targetProcessName) ? "Desktop" : _targetProcessName;
-            TargetAppBadge.Text = $"{appLabel} · {langMeta.ShortLabel}";
+            UpdateTargetAppBadge();
             SettingsUpdated?.Invoke();
         }
     }

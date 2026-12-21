@@ -8,11 +8,15 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>ViSendDesktop</AssemblyName>
     <RootNamespace>ViSendDesktop</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
+    <ApplicationIcon>Assets\visend.ico</ApplicationIcon>
     <Company>ViTranslator Suite</Company>
     <Product>ViSend Desktop</Product>
     <Description>System-wide Vietnamese-to-Foreign AI compose &amp; instant send utility for Windows</Description>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\visend.ico" />
+  </ItemGroup>
   <ItemGroup>
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
