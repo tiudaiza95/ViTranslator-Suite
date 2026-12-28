@@ -19,7 +19,7 @@
             <StackPanel>
                 <!-- Header -->
                 <StackPanel Margin="0,0,0,10">
-                    <TextBlock Text="ViSend Desktop v1.2.2" Foreground="#F8FAFC" FontSize="17" FontWeight="Bold" />
+                    <TextBlock Text="ViSend Desktop v1.2.3" Foreground="#F8FAFC" FontSize="17" FontWeight="Bold" />
                     <TextBlock Text="Dịch đè trực tiếp tin nhắn đến + Việt→Gửi mọi app Windows"
                                Foreground="#94A3B8" FontSize="12" />
                 </StackPanel>

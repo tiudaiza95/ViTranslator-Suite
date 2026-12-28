@@ -83,12 +83,18 @@ public static class ScreenChatCapture
         return (left, right);
     }
 
+    public static bool ShouldKeepPreviousColumns(int prevLeft, int prevRight, int newLeft, int newRight, int tolerancePx = 6) =>
+        prevLeft > 0 &&
+        Math.Abs(newLeft - prevLeft) <= tolerancePx &&
+        Math.Abs(newRight - prevRight) <= tolerancePx;
+
     private static (IntPtr Hwnd, Win32Interop.RECT Frame, long At, int Left, int Right) _columns;
 
     private static (int Left, int Right) GetTelegramColumns(IntPtr hwnd, Win32Interop.RECT frame, double dpi)
     {
         long now = Environment.TickCount64;
-        if (_columns.Hwnd == hwnd && _columns.Frame.Equals(frame) && now - _columns.At < 1200)
+        bool sameFrame = _columns.Hwnd == hwnd && _columns.Frame.Equals(frame);
+        if (sameFrame && now - _columns.At < 5000)
             return (_columns.Left, _columns.Right);
         int width = frame.Width;
         int margin = (int)(110 * dpi);
@@ -109,6 +115,11 @@ public static class ScreenChatCapture
         }
         finally { local.UnlockBits(data); }
         var edges = FindChatColumns(sample, width, rows, stride);
+        if (sameFrame && ShouldKeepPreviousColumns(_columns.Left, _columns.Right, edges.Left, edges.Right))
+        {
+            _columns = (hwnd, frame, now, _columns.Left, _columns.Right);
+            return (_columns.Left, _columns.Right);
+        }
         _columns = (hwnd, frame, now, edges.Left, edges.Right);
         return edges;
     }
@@ -333,29 +344,59 @@ public static class ScreenChatCapture
         return Convert.ToBase64String(ms.ToArray());
     }
 
-    // A coarse 16x4 thumbnail often looks identical after a short message changes.
-    // Sample high-contrast strokes locally; keep just a fingerprint, never the pixels.
+    // Spatial 8x8 bitmask of strong text-stroke edges so HammingDistance is meaningful
+    // and subtle hover-background brightening (+10..+25 RGB) does NOT flip bits.
+    public static ulong ComputeTextStructureHash(byte[] bgr24, int width, int height, int stride, int headerHeight)
+    {
+        int y0 = Math.Clamp(headerHeight + 6, 0, Math.Max(0, height - 1));
+        int y1 = Math.Max(y0 + 1, height - 6);
+        int x0 = Math.Min(14, Math.Max(0, width / 16));
+        int x1 = Math.Max(x0 + 8, width - 28); // ignore right scrollbar / hover-reaction gutter
+        int innerW = x1 - x0;
+        int innerH = y1 - y0;
+        if (innerW < 16 || innerH < 16 || stride < width * 3 || bgr24.Length < (long)y1 * stride)
+            return 0UL;
+
+        var cellEdges = new int[64];
+        for (int y = y0; y < y1; y += 3)
+        {
+            int rowOff = y * stride;
+            int gy = Math.Min(7, (y - y0) * 8 / innerH);
+            for (int x = Math.Max(x0, 6); x < x1; x += 3)
+            {
+                int i = rowOff + x * 3 + 1;      // green channel
+                int prev = rowOff + (x - 6) * 3 + 1;
+                if (Math.Abs(bgr24[i] - bgr24[prev]) >= 75)
+                {
+                    int gx = Math.Min(7, (x - x0) * 8 / innerW);
+                    cellEdges[gy * 8 + gx]++;
+                }
+            }
+        }
+
+        ulong mask = 0UL;
+        for (int k = 0; k < 64; k++)
+        {
+            if (cellEdges[k] >= 2)
+            {
+                mask |= 1UL << k;
+            }
+        }
+        return mask;
+    }
+
     private static ulong ComputeTextDetail(Drawing.Bitmap src, int headerHeight)
     {
-        ulong hash = 14695981039346656037UL;
         var rect = new Drawing.Rectangle(0, 0, src.Width, src.Height);
         var data = src.LockBits(rect, Imaging.ImageLockMode.ReadOnly, Imaging.PixelFormat.Format24bppRgb);
         try
         {
-            var row = new byte[src.Width * 3];
-            for (int y = headerHeight + 6; y < src.Height - 6; y += 4)
-            {
-                Marshal.Copy(data.Scan0 + y * data.Stride, row, 0, row.Length);
-                for (int i = 25; i < row.Length - 24; i += 9)
-                {
-                    // Green-channel contrast is a cheap approximation of luminance.
-                    if (Math.Abs(row[i] - row[i - 6]) < 60) continue;
-                    hash = unchecked((hash ^ (uint)(y * row.Length + i)) * 1099511628211UL);
-                }
-            }
+            int absStride = Math.Abs(data.Stride);
+            var buf = new byte[absStride * src.Height];
+            Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+            return ComputeTextStructureHash(buf, src.Width, src.Height, absStride, headerHeight);
         }
         finally { src.UnlockBits(data); }
-        return hash;
     }
 
     private static ulong ComputeRegionHash(Drawing.Bitmap src, Drawing.Rectangle region)

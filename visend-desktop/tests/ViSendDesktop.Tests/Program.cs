@@ -596,6 +596,59 @@ internal static class Program
         catch (OperationCanceledException) { }
         Assert(handler.Calls.Count == callsBeforeCancel, "No requests after cancel");
         Console.WriteLine("   OK");
+
+        Console.WriteLine("9. Testing anti-flicker structure hash, column hysteresis & fuzzy cache...");
+        // Subtle hover background brightening (+18 RGB) must NOT flip ComputeTextStructureHash bits
+        int fw = 240, fh = 240, fStride = fw * 3;
+        var baseBuf = new byte[fh * fStride];
+        void FillF(byte[] buf, int x0, int y0, int x1, int y1, byte r, byte g, byte b)
+        {
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    int i = y * fStride + x * 3;
+                    buf[i] = b; buf[i + 1] = g; buf[i + 2] = r;
+                }
+        }
+        FillF(baseBuf, 0, 0, fw - 1, fh - 1, 14, 22, 33);
+        FillF(baseBuf, 30, 80, 180, 120, 25, 38, 51);
+        // High-contrast text strokes inside bubble 1
+        for (int sx = 45; sx < 160; sx += 12) FillF(baseBuf, sx, 92, sx + 3, 108, 230, 235, 240);
+
+        var hoverBuf = (byte[])baseBuf.Clone();
+        FillF(hoverBuf, 30, 80, 180, 120, 43, 56, 69); // +18 hover tint
+        for (int sx = 45; sx < 160; sx += 12) FillF(hoverBuf, sx, 92, sx + 3, 108, 230, 235, 240);
+
+        ulong structBase = ScreenChatCapture.ComputeTextStructureHash(baseBuf, fw, fh, fStride, 40);
+        ulong structHover = ScreenChatCapture.ComputeTextStructureHash(hoverBuf, fw, fh, fStride, 40);
+        Assert(ScreenChatCapture.HammingDistance(structBase, structHover) == 0,
+            $"Hover tint flipped {ScreenChatCapture.HammingDistance(structBase, structHover)} structure bits");
+
+        // Adding a new text bubble lower down MUST change multiple structure bits
+        var newMsgBuf = (byte[])baseBuf.Clone();
+        FillF(newMsgBuf, 30, 155, 190, 200, 25, 38, 51);
+        for (int sx = 42; sx < 175; sx += 10) FillF(newMsgBuf, sx, 168, sx + 3, 186, 235, 240, 245);
+        ulong structNewMsg = ScreenChatCapture.ComputeTextStructureHash(newMsgBuf, fw, fh, fStride, 40);
+        Assert(ScreenChatCapture.HammingDistance(structBase, structNewMsg) >= 3,
+            "New text bubble must flip multiple structure bits");
+
+        // Column hysteresis absorbs <= 6px jitter, rejects real panel toggle
+        Assert(ScreenChatCapture.ShouldKeepPreviousColumns(320, 820, 323, 816), "Keep columns on 3-4px jitter");
+        Assert(!ScreenChatCapture.ShouldKeepPreviousColumns(320, 820, 320, 1060), "Detect real panel toggle");
+
+        // Fuzzy cache: 2-bit header jitter ("online" change) + 3px width jitter STILL hits cache
+        ulong hHeaderJitter = hA ^ 0b11UL;
+        var jitterRect = ovRect;
+        jitterRect.Right += 3;
+        jitterRect.Bottom -= 2;
+        chatCache.RecordOverlay("Telegram", hA, hA, groqOv, ovRect, nowMs: 1000, detailHash: structBase);
+        Assert(chatCache.TryGetOverlay("Telegram", hA, hHeaderJitter, jitterRect, out var jitHit, nowMs: 2000, detailHash: structHover)
+               && jitHit!.Result.Items.Count == 2,
+               "Header + width + hover jitter must hit overlay cache");
+        Assert(!chatCache.TryGetOverlay("Telegram", hA, hA, ovRect, out _, nowMs: 2000, detailHash: structNewMsg),
+               "Real new text structure must miss overlay cache");
+        Console.WriteLine("   OK");
+
         Console.WriteLine("\nALL VISEND DESKTOP TESTS PASSED!");
         return 0;
     }

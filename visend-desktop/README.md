@@ -1,6 +1,7 @@
-# ViSend Desktop v1.2.2
+# ViSend Desktop v1.2.3
 
 ## Dịch đè trong Telegram Desktop
+- Lớp phủ **`👁 Dịch đè`** dùng cửa sổ **WinForms double-buffered + vùng cắt `SetWindowRgn` + `WDA_EXCLUDEFROMCAPTURE`**, loại bỏ hoàn toàn hiện tượng nhấp nháy giữa tin gốc và tin dịch trên Windows (hỗ trợ cả click xuyên chuột 100%).
 - Mở cuộc trò chuyện cần dịch và để cửa sổ ở phía trước. Kiểm tra nút **Dịch đè: ON**. Nếu đang tắt, bấm **Ctrl + Alt + T** một lần.
 - Nếu tin nhắn vừa sửa vẫn còn hiện bản dịch cũ, chọn **⋯ → Dịch lại màn hình chat ngay**. Lệnh này xóa bản dịch tạm trong bộ nhớ và chụp lại vùng chat.
 - ViSend tìm đường phân cách hai bên vùng chat. Nếu không nhận ra đường phân cách, ứng dụng dùng vùng giữa cửa sổ. Để chữ dễ đọc, tránh để cửa sổ khác che đoạn chat.

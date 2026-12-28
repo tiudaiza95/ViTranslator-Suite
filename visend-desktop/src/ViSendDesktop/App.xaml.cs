@@ -186,7 +186,7 @@ public partial class App : Application
         if (!hasGroq && !hasGemini)
         {
             _popupWindow.ShowToast(
-                "ViSend Desktop v1.2.2 đã sẵn sàng!",
+                "ViSend Desktop v1.2.3 đã sẵn sàng!",
                 "Thêm Groq/Gemini Key trong ⋯ → Cài đặt để bật dịch đè & tự nhận diện ngôn ngữ.",
                 false,
                 4200);
@@ -194,7 +194,7 @@ public partial class App : Application
         else
         {
             _popupWindow.ShowToast(
-                "⚡ ViSend Desktop v1.2.2 đã khởi động",
+                "⚡ ViSend Desktop v1.2.3 đã khởi động",
                 "👁 Dịch đè (Ctrl+Alt+T) · ⚡ Việt→Gửi (Alt+Enter) · ✍️ Soạn & Dịch (Ctrl+Shift+Y)",
                 false,
                 3200);
@@ -360,7 +360,8 @@ public partial class App : Application
         }
 
         bool sizeChanged = _lastCropRect.Width > 0 &&
-                           (cropRect.Width != _lastCropRect.Width || cropRect.Height != _lastCropRect.Height);
+                           (Math.Abs(cropRect.Width - _lastCropRect.Width) > 6 ||
+                            Math.Abs(cropRect.Height - _lastCropRect.Height) > 6);
         bool moved = cropRect.Left != _lastCropRect.Left || cropRect.Top != _lastCropRect.Top;
 
         if (!sizeChanged && moved)
@@ -369,10 +370,9 @@ public partial class App : Application
             _lastCropRect = cropRect;
         }
 
-        bool headerChanged = _lastHeaderHash != headerHash;
-        // Some WPF layered windows cannot use WDA_EXCLUDEFROMCAPTURE. Compare
-        // the composed desktop against itself until it changes. Then hide the
-        // translation and wait for clean pixels before any cache lookup or API call.
+        bool headerChanged = _lastHeaderHash == 0UL ||
+                             ScreenChatCapture.HammingDistance(_lastHeaderHash, headerHash) > 5;
+        // Fallback only when WDA_EXCLUDEFROMCAPTURE is unsupported on an older OS build.
         if (_overlayWindow.IsVisible && !_overlayWindow.ExcludeFromCaptureSupported)
         {
             if (!headerChanged && !sizeChanged && !windowChanged && !moved && _lastContentHash != 0)
@@ -380,8 +380,9 @@ public partial class App : Application
                 if (Environment.TickCount64 < _overlaySettlesAt) return;
                 _visibleOverlaySample ??= (contentHash, detailHash);
                 var sample = _visibleOverlaySample.Value;
-                bool changed = ScreenChatCapture.HammingDistance(sample.Content, contentHash) > 3 ||
-                               (detailHash != sample.Detail && detailHash == _previousSample);
+                bool changed = ScreenChatCapture.HammingDistance(sample.Content, contentHash) > 4 ||
+                               (ScreenChatCapture.HammingDistance(sample.Detail, detailHash) > 3 &&
+                                ScreenChatCapture.HammingDistance(_previousSample, detailHash) <= 1);
                 _previousSample = detailHash;
                 if (!changed) return;
             }
@@ -390,25 +391,35 @@ public partial class App : Application
             return;
         }
 
-        // Require two identical detail samples so an animated emoji cannot continually restart scans.
-        bool stableEdit = detailHash != _lastDetailHash && detailHash == _previousSample;
+        bool majorContentChanged = _lastContentHash == 0UL ||
+                                   ScreenChatCapture.HammingDistance(_lastContentHash, contentHash) > 4;
+        bool structureDiff = _lastDetailHash != 0UL &&
+                             ScreenChatCapture.HammingDistance(_lastDetailHash, detailHash) > 3;
+        bool stableEdit = structureDiff && ScreenChatCapture.HammingDistance(_previousSample, detailHash) <= 1;
         _previousSample = detailHash;
-        bool contentChanged = stableEdit || _lastContentHash == 0UL ||
-                              ScreenChatCapture.HammingDistance(_lastContentHash, contentHash) > 3;
+        bool contentChanged = majorContentChanged || stableEdit;
 
         if (windowChanged || headerChanged || contentChanged || sizeChanged)
         {
             bool keepManualRequest = _pendingForceScan && !windowChanged;
             InvalidateScan();
-            // Immediately clear stale overlay on scroll / switch / resize
-            _overlayWindow.ClearAndHide();
+            // Clear stale translations immediately on real scroll/switch/resize.
+            // For minor in-place edits while WDA excludes our overlay from capture, keep
+            // the current translation visible until the replacement paints atomically.
+            bool mustHideImmediately = windowChanged || headerChanged || sizeChanged ||
+                                       majorContentChanged || !_overlayWindow.ExcludeFromCaptureSupported;
+            if (mustHideImmediately)
+            {
+                _overlayWindow.ClearAndHide();
+            }
             _lastHeaderHash = headerHash;
             _lastContentHash = contentHash;
             _lastDetailHash = detailHash;
             _lastCropRect = cropRect;
 
             // 1. Check overlay cache (0 API calls!)
-            if (_chatDetector.TryGetOverlay(info.ProcessName, contentHash ^ detailHash, headerHash, cropRect, out var cachedOverlay) && cachedOverlay != null)
+            if (_chatDetector.TryGetOverlay(info.ProcessName, contentHash, headerHash, cropRect,
+                    out var cachedOverlay, detailHash: detailHash) && cachedOverlay != null)
             {
                 _chatScanDebounceTimer?.Stop();
                 if (!string.IsNullOrWhiteSpace(cachedOverlay.Result.DetectedLang) &&
@@ -424,6 +435,10 @@ public partial class App : Application
                     cachedOverlay.Result.Items.Count > 0)
                 {
                     ShowTranslations(cropRect, cachedOverlay.Result.Items, info.Hwnd);
+                }
+                else
+                {
+                    _overlayWindow.ClearAndHide();
                 }
                 return;
             }
@@ -533,10 +548,12 @@ public partial class App : Application
                 return;
             }
 
-            // Verify against live pixels even when the dispatcher timer has not fired yet.
+            // Verify against live pixels with jitter tolerance so a 1-bit status update doesn't discard valid translations.
             if (!ScreenChatCapture.TryCapturePaneHashes(win.Hwnd, out var hdr, out var body, out var bounds) ||
-                hdr != pane.HeaderHash || ScreenChatCapture.HammingDistance(body, pane.ContentHash) > 3 ||
-                bounds.Width != pane.Width || bounds.Height != pane.Height)
+                ScreenChatCapture.HammingDistance(hdr, pane.HeaderHash) > 5 ||
+                ScreenChatCapture.HammingDistance(body, pane.ContentHash) > 4 ||
+                Math.Abs(bounds.Width - pane.Width) > 6 ||
+                Math.Abs(bounds.Height - pane.Height) > 6)
             {
                 _lastContentHash = 0;
                 return;
@@ -578,7 +595,8 @@ public partial class App : Application
                 pane.CanvasG,
                 pane.CanvasB);
 
-            _chatDetector.RecordOverlay(win.ProcessName, pane.HeaderHash, pane.ContentHash ^ pane.DetailHash, res, pane.CropScreenRect);
+            _chatDetector.RecordOverlay(win.ProcessName, pane.HeaderHash, pane.ContentHash, res,
+                pane.CropScreenRect, detailHash: pane.DetailHash);
 
             if (_settings.LiveOverlayEnabled && _settings.Enabled)
                 ShowTranslations(bounds, res.Items, win.Hwnd);
