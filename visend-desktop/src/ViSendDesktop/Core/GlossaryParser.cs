@@ -42,19 +42,29 @@ public static class GlossaryParser
         var pairs = Parse(customGlossary);
         if (pairs.Count == 0) return string.Empty;
 
-        var lines = pairs.Select(p => $"- \"{p.Source}\" => \"{p.Target}\"");
-        return "\nCUSTOM GLOSSARY (ALWAYS APPLY THESE EXACT MAPPINGS):\n" + string.Join("\n", lines);
+        return "\nCUSTOM GLOSSARY: Apply matching terms only in the relevant meaning and target language.\n" +
+            ChatStyle.Data(pairs);
     }
+
+    public static string VietnameseRoles(string? mode) => mode switch
+    {
+        "anh_em" => "User (right) calls self anh and partner em. Partner (left) calls self em and user anh.",
+        "em_anh" => "User (right) calls self em and partner anh. Partner (left) calls self anh and user em.",
+        "ban_minh" => "Each speaker uses mình for self and bạn for the other person.",
+        "toi_ban" => "Each speaker uses tôi for self and bạn for the other person.",
+        "tao_may" => "Each speaker uses tao for self and mày for the other person. Do not add insults.",
+        _ => "Use the established forms of address if clear, otherwise omit pronouns or use neutral mình/bạn."
+    };
 
     public static string BuildPronounInstruction(string? pronounMode)
     {
         return (pronounMode ?? "auto").ToLowerInvariant() switch
         {
             "ban_minh" => "REGISTER: Friendly equal-peer casual register (mình/bạn style, warm and relaxed).",
-            "anh_em" => "REGISTER: Warm older-mentor/affectionate register (anh/em style, caring and confident).",
-            "em_anh" => "REGISTER: Polite younger-speaker register (em/anh style, respectful yet friendly).",
+            "anh_em" => "REGISTER: Sender uses anh/em, speaking as anh to em. Avoid assuming a romantic or family relationship.",
+            "em_anh" => "REGISTER: Sender uses em/anh, speaking as em to anh. Respectful yet friendly, without assuming a relationship.",
             "toi_ban" => "REGISTER: Neutral respectful register (tôi/bạn style, polite and clear).",
-            "tao_may" => "REGISTER: Close-friend blunt banter register (tao/mày bro energy).",
+            "tao_may" => "REGISTER: Close friends (tao/mày). Direct informal speech without adding insults.",
             _ => "REGISTER: Natural conversational register suited to the vibe."
         };
     }

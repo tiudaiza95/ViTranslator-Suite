@@ -29,6 +29,9 @@ public partial class SettingsWindow : Window
     public SettingsWindow(TranslationEngine engine, SettingsStore store, AppSettings settings)
     {
         InitializeComponent();
+        MaxHeight = Math.Max(250, SystemParameters.WorkArea.Height - 24);
+        SourceInitialized += (_, _) => Native.Win32Interop.SetWindowDisplayAffinity(
+            new System.Windows.Interop.WindowInteropHelper(this).Handle, Native.Win32Interop.WDA_EXCLUDEFROMCAPTURE);
         try
         {
             Icon = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Assets/visend.ico"));

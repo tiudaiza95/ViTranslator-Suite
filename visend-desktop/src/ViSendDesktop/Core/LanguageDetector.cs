@@ -50,6 +50,12 @@ public static class LanguageDetector
         "dk", "hk", "j", "z", "ck", "vk", "ny", "dt", "bt", "oke"
     };
 
+    private static readonly HashSet<string> AmbiguousEnglish = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "can", "do", "it", "to", "the", "may", "day", "on", "an", "i", "in", "be", "uh", "me",
+        "met", "ban", "cam", "doc", "hon", "ha", "uk", "vs", "no", "so", "ok"
+    };
+
     private static readonly Dictionary<string, HashSet<string>> LatinStopwords = new()
     {
         ["en"] = new(StringComparer.OrdinalIgnoreCase)
@@ -274,6 +280,15 @@ public static class LanguageDetector
             int enHitsCheck = words.Count(w => LatinStopwords["en"].Contains(w));
             int viDiaCount = ViDiacriticRegex.Matches(clean).Count;
             if (enHitsCheck >= 3 && viDiaCount <= 2) return false;
+            // Shared accents alone do not make a French or Spanish sentence Vietnamese.
+            if (!ViExclusiveRegex.IsMatch(clean))
+            {
+                if (PureEsChars.IsMatch(clean) || PureFrChars.IsMatch(clean) ||
+                    PureTrChars.IsMatch(clean) || PureDeChars.IsMatch(clean)) return false;
+                if (LatinStopwords.Values.Any(set => words.Count(set.Contains) >= 2) &&
+                    !words.Any(w => UnaccentedViWords.Contains(w) && !LatinStopwords.Values.Any(set => set.Contains(w))))
+                    return false;
+            }
             return true;
         }
 
@@ -301,6 +316,8 @@ public static class LanguageDetector
             return tokens[0] is "chao" or "xin" or "cam" or "khong" or "duoc" or "minh" or "sao" or "roi";
         }
 
+        // Shared ASCII tokens (can, do, it, to, the...) are not evidence of Vietnamese by themselves.
+        if (tokens.All(t => !UnaccentedViWords.Contains(t) || AmbiguousEnglish.Contains(t))) return false;
         if (enHits >= 2 && viHits < enHits) return false;
         return viHits >= 2 && (double)viHits / tokens.Count >= 0.34;
     }

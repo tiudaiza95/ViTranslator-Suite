@@ -111,6 +111,7 @@ public sealed class OutgoingResult
     public string ModelUsed { get; set; } = string.Empty;
     public string TargetCode { get; set; } = "en";
     public string DetectedChatLang { get; set; } = string.Empty;
+    public bool RequiresReview { get; set; }
     public bool SkipAsVietnamese { get; set; }
     public string StatusNote { get; set; } = string.Empty;
     public string Error { get; set; } = string.Empty;
@@ -154,6 +155,7 @@ public sealed class ScreenOverlayResult
     public string DetectedLang { get; set; } = "auto";
     public string ChatName { get; set; } = string.Empty;
     public string LastIncoming { get; set; } = string.Empty;
+    public HashSet<int> SkippedIds { get; set; } = new();
     public List<OverlayBubbleItem> Items { get; set; } = new();
     public string Engine { get; set; } = string.Empty;
     public string ModelUsed { get; set; } = string.Empty;
@@ -205,6 +207,9 @@ public static class Catalog
         new("ja", "JA", "Japanese", "Tiếng Nhật"),
         new("ko", "KO", "Korean", "Tiếng Hàn"),
         new("ru", "RU", "Russian", "Tiếng Nga"),
+        new("uk", "UK", "Ukrainian", "Tiếng Ukraina"),
+        new("ar", "AR", "Arabic", "Tiếng Ả Rập"),
+        new("pt", "PT", "Portuguese", "Tiếng Bồ Đào Nha"),
         new("id", "ID", "Indonesian", "Tiếng Indonesia"),
         new("th", "TH", "Thai", "Tiếng Thái"),
         new("es", "ES", "Spanish", "Tây Ban Nha"),

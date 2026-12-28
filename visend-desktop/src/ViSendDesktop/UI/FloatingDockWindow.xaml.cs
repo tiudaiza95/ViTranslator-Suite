@@ -13,6 +13,7 @@ namespace ViSendDesktop.UI;
 public partial class FloatingDockWindow : Window
 {
     public event Action? OpenStudioRequested;
+    public event Action? CaptureRequested;
     public event Action? ToggleOverlayRequested;
     public event Action? ToggleAutoEnterRequested;
     public event Action? OpenSettingsRequested;
@@ -83,7 +84,7 @@ public partial class FloatingDockWindow : Window
         bool autoEnterOn,
         bool enabled,
         bool hasAiKey,
-        bool isScanning)
+        bool isScanning, int restoredCount, int missingCount, string scanStatus)
     {
         _configuredLangCode = LanguageDetector.NormalizeLangCode(configuredLangCode);
         _resolvedLangCode = string.IsNullOrWhiteSpace(resolvedLangCode) ? "auto" : LanguageDetector.NormalizeLangCode(resolvedLangCode);
@@ -95,7 +96,7 @@ public partial class FloatingDockWindow : Window
         bool isAuto = _configuredLangCode == "auto";
         var resolvedMeta = LanguageDetector.GetTargetLanguage(_resolvedLangCode);
 
-        if (isScanning)
+        if (isScanning && !overlayOn)
         {
             LangBadgeText.Text = "Dò...";
         }
@@ -117,14 +118,29 @@ public partial class FloatingDockWindow : Window
                 : (hasAiKey ? Color.FromRgb(0x22, 0xC5, 0x5E) : Color.FromRgb(0xF5, 0x9E, 0x0B));
         StatusDot.Fill = new SolidColorBrush(dotColor);
 
-        OverlayBtn.Content = isScanning && overlayOn
-            ? "👁 Đang dịch..."
-            : (overlayOn ? "👁 Dịch đè: ON" : "👁 Dịch đè");
+        OverlayBtn.Content = !overlayOn ? "Dịch đè · Tắt"
+            : !hasAiKey ? "Cần AI"
+            : isScanning ? (missingCount > 0 ? $"Dịch {missingCount} tin…" : "Đang dịch…")
+            : scanStatus.Length > 0 ? scanStatus
+            : "Dịch đè · Bật";
+        string status = !hasAiKey ? "Chọn Groq hoặc Gemini và thêm API Key trong Cài đặt."
+            : restoredCount > 0 && overlayOn ? $"Đã hiện lại {restoredCount} bản dịch từ bộ nhớ."
+            : "Dịch trực tiếp trên tin nhắn.";
+        if (overlayOn && hasAiKey && !isScanning)
+            status = scanStatus switch
+            {
+                "Chưa thấy chữ" => "Dịch đè đang bật. ViSend bỏ qua ảnh và sticker. Thử cuộn để thấy trọn tin.",
+                "Không cần dịch" => "Dịch đè đang bật. Chưa tìm thấy tin ngoại ngữ cần dịch.",
+                "Lỗi dịch" => "Kiểm tra kết nối, hạn mức và khóa AI.",
+                "Còn tin thiếu" => "AI chưa trả đủ bản dịch. Chọn ⋯ → Dịch lại màn hình chat ngay.",
+                _ => status
+            };
+        OverlayBtn.ToolTip = $"{status}\nCtrl+Alt+T để bật hoặc tắt. Chọn ⋯ để dịch lại.";
         OverlayBtn.Foreground = overlayOn
             ? new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8))
             : new SolidColorBrush(Color.FromRgb(0x94, 0xA3, 0xB8));
 
-        AutoEnterBtn.Content = autoEnterOn ? "⚡ Việt→Gửi: ON" : "⚡ Việt→Gửi";
+        AutoEnterBtn.Content = autoEnterOn ? "⚡ Việt→Gửi · Bật" : "⚡ Việt→Gửi · Tắt";
         AutoEnterBtn.Foreground = autoEnterOn
             ? new SolidColorBrush(Color.FromRgb(0x4A, 0xDE, 0x80))
             : new SolidColorBrush(Color.FromRgb(0xCB, 0xD5, 0xE1));
@@ -157,6 +173,8 @@ public partial class FloatingDockWindow : Window
         }
     }
 
+    private void CaptureBtn_Click(object sender, RoutedEventArgs e) => CaptureRequested?.Invoke();
+
     private void OverlayBtn_Click(object sender, RoutedEventArgs e) => ToggleOverlayRequested?.Invoke();
 
     private void AutoEnterBtn_Click(object sender, RoutedEventArgs e) => ToggleAutoEnterRequested?.Invoke();
@@ -177,7 +195,7 @@ public partial class FloatingDockWindow : Window
         var header = new MenuItem
         {
             Header = string.IsNullOrWhiteSpace(_currentAppName)
-                ? "ViSend Desktop v1.2.2"
+                ? "ViSend Desktop v1.5.0"
                 : string.IsNullOrWhiteSpace(_currentChatName)
                     ? $"App: {_currentAppName}"
                     : $"{_currentAppName} · {_currentChatName}",

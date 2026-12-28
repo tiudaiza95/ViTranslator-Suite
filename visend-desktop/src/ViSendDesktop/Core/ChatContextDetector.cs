@@ -15,6 +15,14 @@ public sealed class CachedChatContext
     public string Lang { get; set; } = "auto";
     public string ChatName { get; set; } = string.Empty;
     public string LastIncoming { get; set; } = string.Empty;
+    public long IncomingAtMs { get; set; }
+
+    public string RecentReply(string targetCode, long? nowMs = null)
+    {
+        long age = (nowMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) - IncomingAtMs;
+        return age is >= 0 and <= 300000 && (targetCode == "auto" || targetCode == Lang)
+            ? LastIncoming : string.Empty;
+    }
     public double Confidence { get; set; }
     public long UpdatedAtMs { get; set; }
 }
@@ -24,6 +32,7 @@ public sealed class CachedOverlayEntry
     public string ProcessName { get; set; } = string.Empty;
     public ulong HeaderHash { get; set; }
     public ulong ContentHash { get; set; }
+    public ulong StrokeHash { get; set; }
     public ulong DetailHash { get; set; }
     public ScreenOverlayResult Result { get; set; } = new();
     public Win32Interop.RECT CropRect { get; set; }
@@ -32,6 +41,7 @@ public sealed class CachedOverlayEntry
 
 public sealed class ChatContextDetector
 {
+    public BubbleTranslationCache Bubbles { get; } = new();
     private const int MaxEntries = 40;
     private const int MaxOverlayEntries = 35;
     private const long TtlMs = 30L * 60L * 1000L; // 30 minutes
@@ -98,9 +108,15 @@ public sealed class ChatContextDetector
             if (existing != null)
             {
                 existing.HeaderHash = headerHash;
+                if (existing.Lang != normLang || (!string.IsNullOrWhiteSpace(chatName) && existing.ChatName != chatName.Trim()))
+                    existing.LastIncoming = "";
                 existing.Lang = normLang;
                 if (!string.IsNullOrWhiteSpace(chatName)) existing.ChatName = chatName.Trim();
-                if (!string.IsNullOrWhiteSpace(lastIncoming)) existing.LastIncoming = lastIncoming.Trim();
+                if (lastIncoming != null)
+                {
+                    existing.LastIncoming = lastIncoming.Trim();
+                    existing.IncomingAtMs = now;
+                }
                 existing.Confidence = confidence;
                 existing.UpdatedAtMs = now;
             }
@@ -113,6 +129,7 @@ public sealed class ChatContextDetector
                     Lang = normLang,
                     ChatName = chatName?.Trim() ?? string.Empty,
                     LastIncoming = lastIncoming?.Trim() ?? string.Empty,
+                    IncomingAtMs = now,
                     Confidence = confidence,
                     UpdatedAtMs = now
                 });
@@ -190,7 +207,7 @@ public sealed class ChatContextDetector
         Win32Interop.RECT cropRect,
         out CachedOverlayEntry? entry,
         long? nowMs = null,
-        ulong detailHash = 0UL)
+        ulong detailHash = 0UL, ulong strokeHash = 0UL)
     {
         entry = null;
         if (string.IsNullOrWhiteSpace(processName) || contentHash == 0UL) return false;
@@ -205,7 +222,7 @@ public sealed class ChatContextDetector
             foreach (var e in _overlays)
             {
                 if (!e.ProcessName.Equals(processName, StringComparison.OrdinalIgnoreCase)) continue;
-                if (!MatchesPane(e, headerHash, cropRect)) continue;
+                if (e.StrokeHash != strokeHash || !MatchesPane(e, headerHash, cropRect)) continue;
                 int contentDist = ScreenChatCapture.HammingDistance(e.ContentHash, contentHash);
                 if (contentDist > 4) continue;
                 int detailDist = (detailHash != 0UL && e.DetailHash != 0UL)
@@ -241,7 +258,7 @@ public sealed class ChatContextDetector
         ScreenOverlayResult result,
         Win32Interop.RECT cropRect,
         long? nowMs = null,
-        ulong detailHash = 0UL)
+        ulong detailHash = 0UL, ulong strokeHash = 0UL)
     {
         if (string.IsNullOrWhiteSpace(processName) || contentHash == 0UL || result == null) return;
         long now = nowMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -250,7 +267,7 @@ public sealed class ChatContextDetector
         {
             var existing = _overlays.FirstOrDefault(e =>
                 e.ProcessName.Equals(processName, StringComparison.OrdinalIgnoreCase) &&
-                MatchesPane(e, headerHash, cropRect) &&
+                e.StrokeHash == strokeHash && MatchesPane(e, headerHash, cropRect) &&
                 ScreenChatCapture.HammingDistance(e.ContentHash, contentHash) <= MaxOverlayHammingDistance &&
                 (detailHash == 0UL || e.DetailHash == 0UL || ScreenChatCapture.HammingDistance(e.DetailHash, detailHash) <= 4));
 
@@ -271,6 +288,7 @@ public sealed class ChatContextDetector
                     HeaderHash = headerHash,
                     ContentHash = contentHash,
                     DetailHash = detailHash,
+                    StrokeHash = strokeHash,
                     Result = result,
                     CropRect = cropRect,
                     UpdatedAtMs = now
@@ -288,6 +306,7 @@ public sealed class ChatContextDetector
         lock (_lock)
         {
             _overlays.Clear();
+            Bubbles.Clear();
         }
     }
 
@@ -297,6 +316,7 @@ public sealed class ChatContextDetector
         {
             _entries.Clear();
             _overlays.Clear();
+            Bubbles.Clear();
         }
     }
 }

@@ -19,7 +19,7 @@
             <StackPanel>
                 <!-- Header -->
                 <StackPanel Margin="0,0,0,10">
-                    <TextBlock Text="ViSend Desktop v1.2.4" Foreground="#F8FAFC" FontSize="17" FontWeight="Bold" />
+                    <TextBlock Text="ViSend Desktop v1.5.0" Foreground="#F8FAFC" FontSize="17" FontWeight="Bold" />
                     <TextBlock Text="Dịch đè trực tiếp tin nhắn đến + Việt→Gửi mọi app Windows"
                                Foreground="#94A3B8" FontSize="12" />
                 </StackPanel>
@@ -53,7 +53,7 @@
                 <Border Background="#161E27" BorderBrush="#2B3948" BorderThickness="1" CornerRadius="12" Padding="12" Margin="0,0,0,10">
                     <StackPanel>
                         <DockPanel Margin="0,0,0,6">
-                            <TextBlock Text="✨ Google Gemini API Key (miễn phí, dự phòng vĩnh viễn)" Foreground="#F1F5F9" FontWeight="SemiBold" FontSize="12.5" />
+                            <TextBlock Text="Google Gemini API Key" Foreground="#F1F5F9" FontWeight="SemiBold" FontSize="12.5" />
                             <Button DockPanel.Dock="Right" Content="Lấy Key" Click="OpenGeminiLink_Click" Style="{StaticResource ChipBtn}" HorizontalAlignment="Right" />
                         </DockPanel>
                         <Grid Margin="0,0,0,6">
@@ -118,6 +118,7 @@
 
                         <CheckBox x:Name="FallbackGoogleCheck" Content="Tự dùng Google Dịch nếu Groq &amp; Gemini tạm hết lượt" Style="{StaticResource DarkCheckBox}" />
                         <CheckBox x:Name="LiveOverlayCheck" Content="👁 Tự động dịch đè trực tiếp lên tin nhắn ngoại ngữ (Telegram, Discord, WhatsApp...)" Style="{StaticResource DarkCheckBox}" />
+                        <TextBlock Text="Tin cũ được nhớ trong RAM. ViSend gửi ảnh vùng chat cho Groq hoặc Gemini. Trên Telegram, ViSend lọc ảnh đính kèm theo bố cục, có thể nhận nhầm." Foreground="#94A3B8" FontSize="11.5" TextWrapping="Wrap" Margin="20,0,8,6" />
                         <CheckBox x:Name="AutoDetectChatCheck" Content="Tự động nhận diện ngôn ngữ khi chuyển đoạn chat" Style="{StaticResource DarkCheckBox}" />
                         <CheckBox x:Name="SyncClipboardLangCheck" Content="Tự đổi ngôn ngữ theo tin nhắn ngoại ngữ khi bấm Ctrl+C / Ctrl+Shift+Q" Style="{StaticResource DarkCheckBox}" />
                         <CheckBox x:Name="AutoSendAltEnterCheck" Content="Bấm Alt+Enter là tự dịch + dán + nhấn Enter gửi luôn" Style="{StaticResource DarkCheckBox}" />
@@ -126,7 +127,7 @@
                         <Button x:Name="CreateShortcutBtn" Content="🖥️ Tạo biểu tượng ngoài Desktop" Click="CreateShortcutBtn_Click"
                                 Style="{StaticResource GhostBtn}" HorizontalAlignment="Left" Margin="0,6,0,2" />
 
-                        <TextBlock Text="App áp dụng chế độ ⚡ Việt→Gửi Auto-Enter (cách nhau dấu phẩy):" Foreground="#94A3B8" FontSize="11.5" Margin="0,8,0,3" />
+                        <TextBlock Text="Ứng dụng dịch đè và tự gửi (phân cách bằng dấu phẩy)" Foreground="#94A3B8" FontSize="11.5" Margin="0,8,0,3" />
                         <TextBox x:Name="WhitelistBox" Style="{StaticResource DarkTextBox}" TextWrapping="Wrap" MinHeight="42" />
 
                         <TextBlock Text="Từ điển thuật ngữ riêng (mỗi dòng: từ = nghĩa chuẩn):" Foreground="#94A3B8" FontSize="11.5" Margin="0,8,0,3" />

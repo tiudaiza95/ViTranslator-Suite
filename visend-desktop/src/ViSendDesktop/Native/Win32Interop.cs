@@ -338,11 +338,8 @@ public static class Win32Interop
         }
     };
 
-    public static void SendKeyInputs(params INPUT[] inputs)
-    {
-        if (inputs.Length == 0) return;
-        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
-    }
+    public static bool SendKeyInputs(params INPUT[] inputs) =>
+        inputs.Length == 0 || SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length;
 
     public static ActiveWindowInfo GetActiveWindowInfo()
     {

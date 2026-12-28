@@ -16,6 +16,7 @@ namespace ViSendDesktop.UI;
 public partial class StudioWindow : Window
 {
     public event Action? SettingsUpdated;
+    public event Action? PronounChanged;
     public event Action<string, string?, bool>? ToastRequested;
 
     private readonly TranslationEngine _engine;
@@ -23,6 +24,10 @@ public partial class StudioWindow : Window
     private AppSettings _settings;
 
     private IntPtr _targetHwnd = IntPtr.Zero;
+    private ulong _targetHeader;
+    private string? _chatPreview;
+    private long _previewAt;
+    private bool _dispatching;
     private string _targetProcessName = string.Empty;
     private string _currentVibe = "casual";
     private string _currentTargetCode = "auto";
@@ -55,6 +60,29 @@ public partial class StudioWindow : Window
         }
         catch { }
 
+        SourceInitialized += (_, _) => Win32Interop.SetWindowDisplayAffinity(
+            new System.Windows.Interop.WindowInteropHelper(this).Handle, Win32Interop.WDA_EXCLUDEFROMCAPTURE);
+        SizeChanged += (_, _) =>
+        {
+            var work = SystemParameters.WorkArea;
+            if (Top + ActualHeight > work.Bottom - 10)
+                Top = Math.Max(work.Top + 10, work.Bottom - ActualHeight - 10);
+        };
+        ViInputBox.TextChanged += (_, _) => ResetTranslation();
+        ForeignOutBox.TextChanged += (_, _) =>
+        {
+            // A back-translation is only valid for the exact variant it describes.
+            BackViRun.Text = "";
+            BackViStrip.Visibility = Visibility.Collapsed;
+        };
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible)
+            {
+                _cts?.Cancel();
+                _chatPreview = null;
+            }
+        };
         InitCombos();
         SyncFromSettings(settings);
     }
@@ -65,7 +93,7 @@ public partial class StudioWindow : Window
         TargetLangCombo.Items.Clear();
         foreach (var l in Catalog.TargetLanguages)
         {
-            TargetLangCombo.Items.Add(new ComboBoxItem { Content = $"{l.ShortLabel} · {l.ViName}", Tag = l.Code });
+            TargetLangCombo.Items.Add(new ComboBoxItem { Content = l.Code == "auto" ? "AUTO · Theo đoạn chat" : $"{l.ShortLabel} · {l.ViName}", Tag = l.Code });
         }
 
         PronounCombo.Items.Clear();
@@ -92,11 +120,16 @@ public partial class StudioWindow : Window
         string? replyContext = null,
         CachedChatContext? detectedContext = null)
     {
-        if (info.Hwnd != IntPtr.Zero)
-        {
-            _targetHwnd = info.Hwnd;
-            _targetProcessName = info.ProcessName;
-        }
+        _cts?.Cancel();
+        var previousTarget = _targetHwnd;
+        var previousHeader = _targetHeader;
+        _targetHwnd = info.Hwnd;
+        _targetProcessName = info.ProcessName;
+        _targetHeader = 0;
+        bool inFront = ClipboardBridge.IsCurrentTarget(_targetHwnd);
+        if (inFront) ScreenChatCapture.TryCaptureHeaderHash(_targetHwnd, out _targetHeader);
+        if (previousTarget != _targetHwnd || ScreenChatCapture.HammingDistance(_targetHeader, previousHeader) > 5)
+            ResetTranslation();
 
         _currentTargetCode = SettingsStore.GetEffectiveTargetLang(_settings, _targetProcessName);
         _currentPronoun = SettingsStore.GetEffectivePronoun(_settings, _targetProcessName);
@@ -127,8 +160,17 @@ public partial class StudioWindow : Window
 
         var effectiveReply = !string.IsNullOrWhiteSpace(replyContext)
             ? replyContext
-            : (detectedContext?.LastIncoming ?? string.Empty);
+            : (detectedContext?.RecentReply(_currentTargetCode) ?? string.Empty);
 
+        _replyContext = string.Empty;
+        ReplyContextBox.Visibility = Visibility.Collapsed;
+        // Capture only while the intended window is in front, before Studio can obscure it.
+        _previewAt = Environment.TickCount64;
+        _chatPreview = inFront && _settings.AutoEnterWhitelist.Any(name =>
+            !string.IsNullOrWhiteSpace(name) && info.ProcessName.Contains(name.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+            _currentTargetCode == "auto" && string.IsNullOrWhiteSpace(effectiveReply) &&
+            _settings.Engine != "google" && (!string.IsNullOrWhiteSpace(_settings.GroqApiKey) || !string.IsNullOrWhiteSpace(_settings.GeminiApiKey))
+            ? ScreenChatCapture.CaptureChatPaneJpegBase64(_targetHwnd) : null;
         if (!string.IsNullOrWhiteSpace(effectiveReply))
         {
             _replyContext = effectiveReply.Trim();
@@ -159,10 +201,11 @@ public partial class StudioWindow : Window
         if (!IsVisible)
         {
             var work = SystemParameters.WorkArea;
-            if (Left <= 0 && Top <= 0)
+            MaxHeight = Math.Max(200, work.Height - 20);
+            if (double.IsNaN(Left) || double.IsNaN(Top) || (Left <= 0 && Top <= 0))
             {
                 Left = work.Right - Width - 24;
-                Top = work.Bottom - 470;
+                Top = Math.Max(work.Top + 10, work.Bottom - 490);
             }
             Show();
         }
@@ -245,11 +288,12 @@ public partial class StudioWindow : Window
             OutgoingResult res;
             if (_currentTargetCode == "auto" && _targetHwnd != IntPtr.Zero && string.IsNullOrWhiteSpace(_replyContext))
             {
-                var jpeg = ScreenChatCapture.CaptureChatPaneJpegBase64(_targetHwnd);
+                var jpeg = Environment.TickCount64 - _previewAt < 60000 ? _chatPreview : null;
                 if (!string.IsNullOrWhiteSpace(jpeg))
                 {
                     res = await _engine.TranslateOutgoingWithVisionAsync(
                         _settings, text, jpeg, _currentVibe, _currentPronoun, ct);
+                    if (ct.IsCancellationRequested) return null;
                     if (res.Ok && !string.IsNullOrWhiteSpace(res.TargetCode) && res.TargetCode != "auto")
                     {
                         _resolvedTargetCode = res.TargetCode;
@@ -273,10 +317,24 @@ public partial class StudioWindow : Window
             DisplayResult(res);
             return res;
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return null;
+        }
         finally
         {
-            SetBusy(false, "Dịch");
+            if (_cts?.Token == ct) SetBusy(false, "Dịch");
         }
+    }
+
+    private void ResetTranslation()
+    {
+        _cts?.Cancel();
+        _lastResult = null;
+        ForeignOutBox.Clear();
+        BackViRun.Text = "";
+        BackViStrip.Visibility = WarningStrip.Visibility = NoteText.Visibility = Variant2Btn.Visibility = Visibility.Collapsed;
+        ModelUsedText.Text = "";
     }
 
     private void DisplayResult(OutgoingResult res)
@@ -302,7 +360,7 @@ public partial class StudioWindow : Window
 
         if (!string.IsNullOrWhiteSpace(res.Warning))
         {
-            WarningText.Text = $"⚠️ Lưu ý sắc thái: {res.Warning}";
+            WarningText.Text = $"⚠ {res.Warning}";
             WarningStrip.Visibility = Visibility.Visible;
         }
         else
@@ -327,9 +385,8 @@ public partial class StudioWindow : Window
         bool useAlt = _selectedVariant == 2 && !string.IsNullOrWhiteSpace(_lastResult.Alt);
         ForeignOutBox.Text = useAlt ? _lastResult.Alt : _lastResult.Best;
 
-        var back = useAlt && !string.IsNullOrWhiteSpace(_lastResult.AltBackVi)
-            ? _lastResult.AltBackVi
-            : _lastResult.BackVi;
+        var back = useAlt ? _lastResult.AltBackVi : _lastResult.BackVi;
+        BackViRun.Text = back;
 
         if (!string.IsNullOrWhiteSpace(back))
         {
@@ -351,16 +408,47 @@ public partial class StudioWindow : Window
 
     private async Task DispatchToTargetAppAsync(bool pressEnterAfter)
     {
+        if (_dispatching || _isLoading) return;
+        _dispatching = true;
+        try { await DispatchOnceAsync(pressEnterAfter); }
+        finally { _dispatching = false; }
+    }
+
+    private async Task DispatchOnceAsync(bool pressEnterAfter)
+    {
+        var target = _targetHwnd;
+        var header = _targetHeader;
         var outText = ForeignOutBox.Text.Trim();
         if (string.IsNullOrEmpty(outText) && !string.IsNullOrWhiteSpace(ViInputBox.Text))
         {
             var res = await TranslateCurrentAsync();
-            if (res == null || !res.Ok) return;
+            if (res == null || !res.Ok || res.RequiresReview) return;
             outText = ForeignOutBox.Text.Trim();
         }
         if (string.IsNullOrEmpty(outText)) return;
+        if (pressEnterAfter && !string.IsNullOrWhiteSpace(ViInputBox.Text) &&
+            !TranslationQuality.PreservesDetails(ViInputBox.Text, outText, _currentTargetCode == "auto" ? _resolvedTargetCode : _currentTargetCode))
+        {
+            WarningText.Text = "Kiểm tra số, giờ, mã và liên kết. Bạn có thể dùng Chèn vào app để xem lại.";
+            WarningStrip.Visibility = Visibility.Visible;
+            return;
+        }
 
         var effectiveCode = _currentTargetCode == "auto" ? _resolvedTargetCode : _currentTargetCode;
+        if (target == IntPtr.Zero || target != _targetHwnd || !IsActive)
+        {
+            ToastRequested?.Invoke("Chưa chèn bản dịch", "Mở lại Soạn & Dịch từ cửa sổ đích.", true);
+            return;
+        }
+        if (!_settings.StudioPinned) Hide();
+        Win32Interop.ActivateWindow(target);
+        await Task.Delay(90);
+        if (target != _targetHwnd || !await ClipboardBridge.PasteTextAsync(outText, pressEnterAfter, target, header))
+        {
+            if (!IsVisible) Show();
+            ToastRequested?.Invoke("Đã dừng thao tác", "Kiểm tra cửa sổ đích và nội dung ô nhập trước khi thử lại.", true);
+            return;
+        }
         SettingsStore.RecordHistory(
             _settings,
             ViInputBox.Text.Trim(),
@@ -369,20 +457,6 @@ public partial class StudioWindow : Window
             effectiveCode);
         _store.Save(_settings);
         RefreshHistoryAndSnippets();
-
-        if (!_settings.StudioPinned)
-        {
-            Hide();
-        }
-
-        if (_targetHwnd != IntPtr.Zero)
-        {
-            Win32Interop.ActivateWindow(_targetHwnd);
-            await Task.Delay(90);
-        }
-
-        var prevClip = ClipboardBridge.SafeGetClipboardText();
-        await ClipboardBridge.PasteTextAsync(outText, pressEnterAfter, prevClip);
 
         ToastRequested?.Invoke(
             pressEnterAfter ? $"✓ Đã dịch & gửi ({LanguageDetector.GetTargetLanguage(effectiveCode).ShortLabel})" : "✓ Đã chèn bản dịch vào app",
@@ -464,7 +538,7 @@ public partial class StudioWindow : Window
     private async Task TranslateAndSendDirectAsync()
     {
         var res = await TranslateCurrentAsync();
-        if (res != null && res.Ok)
+        if (res != null && res.Ok && !res.RequiresReview)
         {
             await DispatchToTargetAppAsync(pressEnterAfter: true);
         }
@@ -475,17 +549,14 @@ public partial class StudioWindow : Window
     private void ClearInputBtn_Click(object sender, RoutedEventArgs e)
     {
         ViInputBox.Clear();
-        ForeignOutBox.Clear();
-        BackViStrip.Visibility = Visibility.Collapsed;
-        WarningStrip.Visibility = Visibility.Collapsed;
-        NoteText.Visibility = Visibility.Collapsed;
-        Variant2Btn.Visibility = Visibility.Collapsed;
+        ResetTranslation();
         ViInputBox.Focus();
     }
 
     private void ClearReplyContext_Click(object sender, RoutedEventArgs e)
     {
         _replyContext = string.Empty;
+        ResetTranslation();
         ReplyContextBox.Visibility = Visibility.Collapsed;
     }
 
@@ -515,6 +586,9 @@ public partial class StudioWindow : Window
         if (_isLoading || string.IsNullOrWhiteSpace(ForeignOutBox.Text)) return;
         if (sender is not Button { Tag: string instruction }) return;
 
+        _cts?.Cancel();
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
         SetBusy(true, "Đang chỉnh...");
         try
         {
@@ -525,12 +599,13 @@ public partial class StudioWindow : Window
                 ViInputBox.Text.Trim(),
                 instruction,
                 effectiveCode,
-                _currentVibe);
-            DisplayResult(res);
+                _currentVibe, ct, _currentPronoun, _replyContext);
+            if (!ct.IsCancellationRequested) DisplayResult(res);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         finally
         {
-            SetBusy(false, "Dịch");
+            if (_cts?.Token == ct) SetBusy(false, "Dịch");
         }
     }
 
@@ -552,6 +627,7 @@ public partial class StudioWindow : Window
         if (_suppressComboEvents) return;
         if (TargetLangCombo.SelectedItem is ComboBoxItem { Tag: string code })
         {
+            ResetTranslation();
             _currentTargetCode = code;
             if (code != "auto") _resolvedTargetCode = code;
             SettingsStore.SetAppTargetLang(_settings, _targetProcessName, code);
@@ -567,9 +643,11 @@ public partial class StudioWindow : Window
         if (_suppressComboEvents) return;
         if (PronounCombo.SelectedItem is ComboBoxItem { Tag: string mode })
         {
+            ResetTranslation();
             _currentPronoun = mode;
             SettingsStore.SetAppPronoun(_settings, _targetProcessName, mode);
             _store.Save(_settings);
+            PronounChanged?.Invoke();
         }
     }
 
@@ -583,6 +661,7 @@ public partial class StudioWindow : Window
     {
         if (sender is Button { Tag: HistoryItem item })
         {
+            ResetTranslation();
             ViInputBox.Text = item.Vi;
             ForeignOutBox.Text = item.Foreign;
             BackViRun.Text = item.BackVi;

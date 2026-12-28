@@ -131,7 +131,7 @@ public static class BubbleSnapper
         }
 
         // 4. Extract contiguous horizontal bands representing message bubbles / buttons
-        double minStartDensity = Math.Min(0.12, Math.Max(0.055, 48.0 / scanW));
+        double minStartDensity = Math.Min(0.12, 42.0 / scanW);
         double minContinueDensity = Math.Min(0.08, minStartDensity * 0.68);
         int maxBandHeight = Math.Max(120, (int)(height * 0.48));
         bool inBand = false;
@@ -179,6 +179,9 @@ public static class BubbleSnapper
                         bgr24, width, height, stride,
                         firstX + 6, bandY0 + 4, lastX - 6, bandY1 - 4,
                         canvasR, canvasG, canvasB);
+                    if (bandH <= 140 && lastX - firstX <= 160 &&
+                        !HasBubbleContent(bgr24, stride, firstX, bandY0, lastX, bandY1, fillR, fillG, fillB))
+                        continue;
                     bool isLightText = IsDarkBackground(fillR, fillG, fillB);
                     bands.Add(new DetectedBubbleBand(firstX, bandY0, lastX, bandY1, fillR, fillG, fillB, isLightText));
                 }
@@ -359,29 +362,53 @@ public static class BubbleSnapper
         y0 = Math.Clamp(y0, 0, Math.Max(0, height - 1));
         y1 = Math.Clamp(y1, y0, Math.Max(y0, height - 1));
 
-        var bs = new List<int>();
-        var gs = new List<int>();
-        var rs = new List<int>();
-
+        Span<int> bins = stackalloc int[3 * 256];
+        bins.Clear();
+        int count = 0;
         for (int y = y0; y <= y1; y += 2)
         {
             int rowOff = y * stride;
             for (int x = x0; x <= x1; x += 2)
             {
                 int i = rowOff + x * 3;
-                bs.Add(bgr24[i]);
-                gs.Add(bgr24[i + 1]);
-                rs.Add(bgr24[i + 2]);
+                bins[bgr24[i]]++;
+                bins[256 + bgr24[i + 1]]++;
+                bins[512 + bgr24[i + 2]]++;
+                count++;
             }
         }
 
-        return (MedianByte(rs, fallbackR), MedianByte(gs, fallbackG), MedianByte(bs, fallbackB));
+        return (MedianByte(bins[512..], count, fallbackR), MedianByte(bins[256..512], count, fallbackG),
+            MedianByte(bins[..256], count, fallbackB));
     }
 
-    private static byte MedianByte(List<int> values, byte fallback)
+    private static byte MedianByte(ReadOnlySpan<int> histogram, int count, byte fallback)
     {
-        if (values.Count == 0) return fallback;
-        values.Sort();
-        return (byte)Math.Clamp(values[values.Count / 2], 0, 255);
+        int middle = count / 2;
+        for (int i = 0; i < histogram.Length; i++)
+            if ((middle -= histogram[i]) < 0) return (byte)i;
+        return fallback;
+    }
+
+    // A small diffuse glow or shadow can form its own band. Keep a candidate
+    // when it has a solid fill or contrasting strokes spread across the row.
+    private static bool HasBubbleContent(byte[] pixels, int stride, int x0, int y0, int x1, int y1,
+        byte r, byte g, byte b)
+    {
+        int solid = 0, samples = 0, min = x1, max = x0;
+        for (int y = y0 + 2; y < y1 - 2; y += 2)
+            for (int x = x0 + 4; x < x1 - 4; x += 2)
+            {
+                int i = y * stride + x * 3;
+                samples++;
+                if (Math.Abs(pixels[i] - b) + Math.Abs(pixels[i + 1] - g) + Math.Abs(pixels[i + 2] - r) <= 5)
+                    solid++;
+                if (Math.Abs(pixels[i + 1] - pixels[i - 11]) >= 64)
+                {
+                    min = Math.Min(min, x);
+                    max = Math.Max(max, x);
+                }
+            }
+        return solid * 4 >= samples || max - min >= 24;
     }
 }

@@ -7,7 +7,19 @@ namespace ViSendDesktop.Native;
 
 public static class ClipboardBridge
 {
-    public sealed record CapturedInput(string Text, string? PreviousClipboardText);
+    public sealed record CapturedInput(string Text);
+
+    public static bool SameTarget(IntPtr expected, IntPtr foreground, ulong expectedHeader, ulong currentHeader) =>
+        expected != IntPtr.Zero && expected == foreground &&
+        (expectedHeader == 0 || (currentHeader != 0 && ScreenChatCapture.HammingDistance(expectedHeader, currentHeader) <= 5));
+
+    public static bool IsCurrentTarget(IntPtr hwnd, ulong header = 0)
+    {
+        if (hwnd == IntPtr.Zero || hwnd != Win32Interop.GetForegroundWindow()) return false;
+        ulong current = 0;
+        if (header != 0 && !ScreenChatCapture.TryCaptureHeaderHash(hwnd, out current)) return false;
+        return SameTarget(hwnd, Win32Interop.GetForegroundWindow(), header, current);
+    }
 
     public static async Task ReleaseStuckModifiersAsync()
     {
@@ -34,84 +46,62 @@ public static class ClipboardBridge
         }
     }
 
-    public static async Task<CapturedInput> CaptureTextFromFocusedInputAsync(bool selectAll)
+    public static async Task<CapturedInput> CaptureTextFromFocusedInputAsync(IntPtr hwnd, bool selectAll)
     {
+        if (!IsCurrentTarget(hwnd)) return new("");
         await ReleaseStuckModifiersAsync();
-
-        string? previousClip = SafeGetClipboardText();
-        uint seqBefore = Win32Interop.GetClipboardSequenceNumber();
-
-        // Set sentinel so even copying identical text to previousClip changes sequence number
-        SafeSetClipboardText(string.Empty);
-        seqBefore = Win32Interop.GetClipboardSequenceNumber();
-
-        if (selectAll)
+        for (int attempt = 0; attempt < (selectAll ? 2 : 1); attempt++)
         {
-            SendCtrlCombo(Win32Interop.VK_A);
-            await Task.Delay(40);
+            if (!IsCurrentTarget(hwnd)) break;
+            if (selectAll)
+            {
+                if (!SendCtrlCombo(Win32Interop.VK_A)) break;
+                await Task.Delay(40);
+            }
+            if (!IsCurrentTarget(hwnd)) break;
+            string? previous = SafeGetClipboardText();
+            uint seq = Win32Interop.GetClipboardSequenceNumber();
+            if (!IsCurrentTarget(hwnd) || !SendCtrlCombo(Win32Interop.VK_C)) break;
+            if (await WaitForClipboardChangeAsync(seq, 320))
+            {
+                string? copied = SafeGetClipboardText();
+                if (!string.IsNullOrEmpty(copied))
+                {
+                    if (!IsCurrentTarget(hwnd)) break;
+                    if (previous != null && previous != copied) SafeSetClipboardText(previous);
+                    return new(copied);
+                }
+            }
+            if (selectAll && attempt == 0) await Task.Delay(45);
         }
-
-        SendCtrlCombo(Win32Interop.VK_C);
-
-        bool changed = await WaitForClipboardChangeAsync(seqBefore, 320);
-        string copied = changed ? (SafeGetClipboardText() ?? string.Empty) : string.Empty;
-
-        if (selectAll && string.IsNullOrEmpty(copied))
-        {
-            // Retry once in case UniKey/EVKey or the target chat app delayed focus/selection
-            await Task.Delay(45);
-            SafeSetClipboardText(string.Empty);
-            seqBefore = Win32Interop.GetClipboardSequenceNumber();
-            SendCtrlCombo(Win32Interop.VK_A);
-            await Task.Delay(45);
-            SendCtrlCombo(Win32Interop.VK_C);
-            changed = await WaitForClipboardChangeAsync(seqBefore, 280);
-            copied = changed ? (SafeGetClipboardText() ?? string.Empty) : string.Empty;
-        }
-
-        if (string.IsNullOrEmpty(copied) && !string.IsNullOrEmpty(previousClip))
-        {
-            // Restore immediately if nothing was copied
-            SafeSetClipboardText(previousClip);
-        }
-
-        return new CapturedInput(copied, previousClip);
+        return new("");
     }
 
-    public static Task<CapturedInput> CaptureSelectionAsync() =>
-        CaptureTextFromFocusedInputAsync(selectAll: false);
-
-    public static async Task PasteTextAsync(string text, bool pressEnterAfter, string? previousClipboardText)
+    public static async Task<bool> PasteTextAsync(string text, bool pressEnterAfter, IntPtr hwnd, ulong header = 0)
     {
+        if (!IsCurrentTarget(hwnd, header)) return false;
         await ReleaseStuckModifiersAsync();
-
-        if (!SafeSetClipboardText(text))
+        var previous = SafeGetClipboardText();
+        if (!IsCurrentTarget(hwnd, header) || !SafeSetClipboardText(text)) return false;
+        try
         {
-            return;
+            await Task.Delay(25);
+            if (!IsCurrentTarget(hwnd, header) || SafeGetClipboardText() != text ||
+                !IsCurrentTarget(hwnd) || !SendCtrlCombo(Win32Interop.VK_V)) return false;
+            if (!pressEnterAfter) return true;
+            await Task.Delay(55);
+            return SendRawEnter(hwnd, header);
         }
-
-        await Task.Delay(25);
-        SendCtrlCombo(Win32Interop.VK_V);
-        await Task.Delay(55);
-
-        if (pressEnterAfter)
+        finally
         {
-            SendRawEnter();
-        }
-
-        if (previousClipboardText != null)
-        {
-            _ = RestoreClipboardDelayedAsync(text, previousClipboardText);
+            if (previous != null) _ = RestoreClipboardDelayedAsync(text, previous);
         }
     }
 
-    public static void SendRawEnter()
-    {
-        Win32Interop.SendKeyInputs(
+    public static bool SendRawEnter(IntPtr hwnd, ulong header = 0) =>
+        IsCurrentTarget(hwnd, header) && Win32Interop.SendKeyInputs(
             Win32Interop.MakeKeyInput(Win32Interop.VK_RETURN, keyUp: false),
-            Win32Interop.MakeKeyInput(Win32Interop.VK_RETURN, keyUp: true)
-        );
-    }
+            Win32Interop.MakeKeyInput(Win32Interop.VK_RETURN, keyUp: true));
 
     public static bool SafeSetClipboardText(string text)
     {
@@ -158,9 +148,9 @@ public static class ClipboardBridge
         return null;
     }
 
-    private static void SendCtrlCombo(ushort keyVk)
+    private static bool SendCtrlCombo(ushort keyVk)
     {
-        Win32Interop.SendKeyInputs(
+        return Win32Interop.SendKeyInputs(
             Win32Interop.MakeKeyInput(Win32Interop.VK_CONTROL, keyUp: false),
             Win32Interop.MakeKeyInput(keyVk, keyUp: false),
             Win32Interop.MakeKeyInput(keyVk, keyUp: true),
