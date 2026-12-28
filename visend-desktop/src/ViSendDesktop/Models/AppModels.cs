@@ -130,6 +130,7 @@ public sealed class ChatVisionContext
 
 public sealed class OverlayBubbleItem
 {
+    public int BandIndex { get; set; } = -1;
     public int NormY1 { get; set; }
     public int NormX1 { get; set; }
     public int NormY2 { get; set; }

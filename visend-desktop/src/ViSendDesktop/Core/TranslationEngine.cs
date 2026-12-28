@@ -854,10 +854,10 @@ Respond ONLY with valid JSON:
             var glossary = GlossaryParser.BuildGlossaryBlock(settings.CustomGlossary);
             var pronoun = GlossaryParser.BuildPronounInstruction(pronounMode);
 
-            var systemPrompt = $@"Look at the INCOMING chat messages in the center conversation pane of this screenshot (ignore Vietnamese UI labels like 'Tìm kiếm', 'Nhập tin nhắn', 'Nhắn tin', timestamps, sidebars, and profile panels).
+            var systemPrompt = $@"Look at the INCOMING chat messages in the center conversation pane of this screenshot (ignore Vietnamese UI labels like 'Tìm kiếm', 'Nhập tin nhắn', 'Nhắn tin', 'online: gần đây', 'Đã xem', date pills like 'Tháng 12 ...', timestamps, sidebars, and profile panels).
 TASK:
 1. Detect the partner's language (""detectedLang"") and confidence (0..1).
-2. If the partner's incoming messages are clearly Vietnamese (confidence >= 0.75), set ""skipAsVietnamese"": true and echo the original text in ""best"".
+2. If the partner writes mostly in English or another foreign language with occasional Vietnamese pet names (like 'em be', 'anh', 'em'), detect that FOREIGN language and set ""skipAsVietnamese"": false. ONLY set ""detectedLang"": ""vi"" and ""skipAsVietnamese"": true when the partner's incoming messages are predominantly written in Vietnamese (confidence >= 0.75), echoing the original text in ""best"".
 3. Otherwise, translate the user's Vietnamese draft into COMPLETELY NATURAL, native-sounding text in ""detectedLang"", matching the conversation context.
 TARGET VIBE: {GetVibeDescription(vibe)}
 {pronoun}{glossary}
@@ -1057,6 +1057,189 @@ Respond ONLY with valid JSON:
         catch (Exception ex)
         {
             return new ScreenOverlayResult { Ok = false, Error = ex.Message };
+        }
+    }
+
+    public async Task<ScreenOverlayResult> TranslateScreenChatIndexedAsync(
+        AppSettings settings,
+        string annotatedJpegBase64,
+        int bandCount,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(annotatedJpegBase64) || bandCount <= 0)
+        {
+            return new ScreenOverlayResult { Ok = false, Error = "Empty annotated image" };
+        }
+
+        int maxId = bandCount - 1;
+        string systemPrompt =
+            "You are an expert live screen translator for desktop chat apps (Telegram, Discord, WhatsApp, Slack, WeChat). " +
+            $"Yellow numbered boxes (0 through {maxId}) mark detected chat elements in this image.\n" +
+            "TASK:\n" +
+            "1. Detect the partner's language (\"lang\"), the chat header name (\"chatName\"), and the latest partner incoming message (\"lastIncoming\").\n" +
+            $"2. CRITICAL: Inspect EVERY yellow numbered box from 0 to {maxId} — include BOTH left-side incoming bubbles (grey/dark) AND right-side outgoing bubbles (blue/green), plus foreign bot inline buttons.\n" +
+            "3. SKIP ONLY: stickers/images with no text, date divider pills (e.g. 'Tháng 12 28'), pure timestamps/commands (e.g. '/start'), and messages already written in Vietnamese.\n" +
+            "4. Speaker sides: right-side (blue/green) bubbles are the user's own sent messages; left-side (grey/dark) bubbles are the partner's messages — keep natural, consistent tone and pronouns.\n" +
+            "5. For every non-Vietnamese box, extract exact message text in \"orig\" (without trailing timestamps or checkmarks) and translate into natural VIETNAMESE with full diacritics (tiếng Việt có dấu) in \"vi\" — omitting trailing timestamps (like '6:08 PM', '12:11 AM') and reaction icons, while preserving codes/hashes, /commands, URLs, numbers, and @mentions.\n" +
+            "6. CRITICAL: \"vi\" MUST ALWAYS BE IN VIETNAMESE (tiếng Việt có dấu). NEVER echo English, Chinese, Japanese, Korean, or Russian into \"vi\"!\n" +
+            "Respond ONLY with valid JSON. Example:\n" +
+            "{\"lang\":\"en\",\"chatName\":\"Elsie\",\"lastIncoming\":\"in the afternoon?\",\"items\":[{\"id\":0,\"orig\":\"Tomorrow, honey\",\"vi\":\"Ngày mai nhé anh yêu\",\"isButton\":false}]}";
+
+        var ai = await CallVisionAiAsync(
+            settings,
+            systemPrompt,
+            $"Inspect every yellow numbered box 0..{maxId} (BOTH left incoming bubbles and right blue/green outgoing bubbles) and translate every non-Vietnamese message or button into natural Vietnamese (tiếng Việt có dấu).",
+            annotatedJpegBase64,
+            0.1,
+            4096,
+            ct,
+            overlay: true);
+
+        if (!ai.Ok || string.IsNullOrWhiteSpace(ai.Content))
+        {
+            return new ScreenOverlayResult { Ok = false, Error = ai.Error ?? "Vision AI unavailable" };
+        }
+
+        try
+        {
+            var json = CleanModelOutput(ai.Content);
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            var lang = LanguageDetector.NormalizeLangCode(GetStr(r, "lang"));
+            var chatName = (GetStr(r, "chatName") ?? string.Empty).Trim();
+            var lastIncoming = (GetStr(r, "lastIncoming") ?? string.Empty).Trim();
+
+            var items = new List<OverlayBubbleItem>();
+            var seenIds = new HashSet<int>();
+            if (r.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in arr.EnumerateArray())
+                {
+                    var orig = (GetStr(el, "orig") ?? string.Empty).Trim();
+                    var vi = (GetStr(el, "vi") ?? string.Empty).Trim();
+                    if (string.IsNullOrWhiteSpace(vi) && string.IsNullOrWhiteSpace(orig)) continue;
+                    bool isBtn = el.TryGetProperty("isButton", out var bEl) && bEl.ValueKind == JsonValueKind.True;
+
+                    int parsedId = -1;
+                    if (el.TryGetProperty("id", out var idEl))
+                    {
+                        if (idEl.ValueKind == JsonValueKind.Number && idEl.TryGetInt32(out var numId))
+                        {
+                            parsedId = numId;
+                        }
+                        else if (idEl.ValueKind == JsonValueKind.String && int.TryParse(idEl.GetString(), out var strId))
+                        {
+                            parsedId = strId;
+                        }
+                    }
+
+                    if (parsedId >= 0 && parsedId < bandCount)
+                    {
+                        if (!seenIds.Add(parsedId)) continue;
+                        items.Add(new OverlayBubbleItem
+                        {
+                            BandIndex = parsedId,
+                            OriginalText = orig,
+                            TranslatedVi = string.IsNullOrWhiteSpace(vi) ? orig : vi,
+                            IsButton = isBtn
+                        });
+                        continue;
+                    }
+
+                    // Defensive fallback when an item omits id but includes valid box coordinates
+                    if (el.TryGetProperty("box", out var boxEl) && boxEl.ValueKind == JsonValueKind.Array && boxEl.GetArrayLength() == 4 &&
+                        !boxEl.EnumerateArray().Any(v => v.ValueKind != JsonValueKind.Number || !v.TryGetDouble(out var n) || !double.IsFinite(n)))
+                    {
+                        double scale = boxEl.EnumerateArray().All(v => v.GetDouble() <= 1) ? 1000 : 1;
+                        int Coord(int i) => (int)Math.Round(Math.Clamp(boxEl[i].GetDouble() * scale, 0, 1000));
+                        int y1 = Coord(0), x1 = Coord(1), y2 = Coord(2), x2 = Coord(3);
+                        if (y2 > y1 && x2 > x1)
+                        {
+                            items.Add(new OverlayBubbleItem
+                            {
+                                BandIndex = -1,
+                                NormY1 = y1,
+                                NormX1 = x1,
+                                NormY2 = y2,
+                                NormX2 = x2,
+                                OriginalText = orig,
+                                TranslatedVi = string.IsNullOrWhiteSpace(vi) ? orig : vi,
+                                IsButton = isBtn
+                            });
+                        }
+                    }
+                }
+            }
+
+            if (items.Count > 0)
+            {
+                var needsFix = items.Where(it => NeedsVietnameseTranslation(it.TranslatedVi, it.OriginalText)).ToList();
+                if (needsFix.Count > 0)
+                {
+                    await TranslateOverlayItemsToVietnameseAsync(settings, needsFix, ct);
+                }
+            }
+
+            return new ScreenOverlayResult
+            {
+                Ok = true,
+                DetectedLang = lang,
+                ChatName = chatName,
+                LastIncoming = lastIncoming,
+                Items = items,
+                Engine = ai.Engine,
+                ModelUsed = ai.ModelUsed
+            };
+        }
+        catch (Exception ex)
+        {
+            return new ScreenOverlayResult { Ok = false, Error = ex.Message };
+        }
+    }
+
+    private static readonly Regex TrailingTimestampRegex = new(
+        @"\s+\d{1,2}:\d{2}(\s*[APap][Mm])?\s*$",
+        RegexOptions.Compiled);
+
+    private static string NormalizeForHistoryMatch(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return string.Empty;
+        var clean = s.Trim();
+        clean = TrailingTimestampRegex.Replace(clean, string.Empty);
+        clean = Regex.Replace(clean, @"\s+", " ").ToLowerInvariant();
+        return clean.Trim('.', ',', '!', '?', ';', ':', '\'', '"', '(', ')', '…', ' ');
+    }
+
+    public static void ApplyRecentHistoryMatches(List<OverlayBubbleItem> items, IReadOnlyList<HistoryItem>? history)
+    {
+        if (items == null || items.Count == 0 || history == null || history.Count == 0) return;
+
+        var ordered = history
+            .Where(h => !string.IsNullOrWhiteSpace(h.Vi) && !string.IsNullOrWhiteSpace(h.Foreign))
+            .OrderByDescending(h => h.Timestamp)
+            .Select(h => (Vi: h.Vi.Trim(), NormForeign: NormalizeForHistoryMatch(h.Foreign)))
+            .Where(x => x.NormForeign.Length >= 4)
+            .ToList();
+
+        if (ordered.Count == 0) return;
+
+        foreach (var item in items)
+        {
+            var normOrig = NormalizeForHistoryMatch(item.OriginalText);
+            if (normOrig.Length < 4) continue;
+
+            foreach (var h in ordered)
+            {
+                bool exact = normOrig == h.NormForeign;
+                bool nearContains = h.NormForeign.Length >= 10 &&
+                                    normOrig.Contains(h.NormForeign, StringComparison.Ordinal) &&
+                                    normOrig.Length <= h.NormForeign.Length + 16;
+                if (exact || nearContains)
+                {
+                    item.TranslatedVi = h.Vi;
+                    break;
+                }
+            }
         }
     }
 

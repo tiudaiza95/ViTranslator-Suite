@@ -186,7 +186,7 @@ public partial class App : Application
         if (!hasGroq && !hasGemini)
         {
             _popupWindow.ShowToast(
-                "ViSend Desktop v1.2.3 đã sẵn sàng!",
+                "ViSend Desktop v1.2.4 đã sẵn sàng!",
                 "Thêm Groq/Gemini Key trong ⋯ → Cài đặt để bật dịch đè & tự nhận diện ngôn ngữ.",
                 false,
                 4200);
@@ -194,7 +194,7 @@ public partial class App : Application
         else
         {
             _popupWindow.ShowToast(
-                "⚡ ViSend Desktop v1.2.3 đã khởi động",
+                "⚡ ViSend Desktop v1.2.4 đã khởi động",
                 "👁 Dịch đè (Ctrl+Alt+T) · ⚡ Việt→Gửi (Alt+Enter) · ✍️ Soạn & Dịch (Ctrl+Shift+Y)",
                 false,
                 3200);
@@ -228,7 +228,7 @@ public partial class App : Application
 
     private void HandlePassiveClipboardUpdate()
     {
-        if (_lastExternalWindow.Hwnd == IntPtr.Zero) return;
+        if (_lastExternalWindow.Hwnd == IntPtr.Zero || Win32Interop.GetForegroundWindow() != _lastExternalWindow.Hwnd) return;
         var configuredLang = SettingsStore.GetEffectiveTargetLang(_settings, _lastExternalWindow.ProcessName);
         if (configuredLang != "auto") return;
 
@@ -236,7 +236,7 @@ public partial class App : Application
         if (string.IsNullOrWhiteSpace(copied) || copied.Length < 4 || copied.Length > 1200) return;
 
         var (lang, conf) = LanguageDetector.DetectLanguage(copied);
-        if (lang == "auto" || conf < 0.7) return;
+        if (lang is "auto" or "vi" || conf < 0.7) return;
 
         if (_lastHeaderHash == 0UL)
         {
@@ -540,7 +540,10 @@ public partial class App : Application
             _lastDetailHash = pane.DetailHash;
             _lastCropRect = pane.CropScreenRect;
 
-            var res = await _engine.TranslateScreenChatAsync(_settings, pane.JpegBase64, ct);
+            bool useIndexed = pane.Bands.Count > 0 && !string.IsNullOrWhiteSpace(pane.AnnotatedJpegBase64);
+            var res = useIndexed
+                ? await _engine.TranslateScreenChatIndexedAsync(_settings, pane.AnnotatedJpegBase64, pane.Bands.Count, ct)
+                : await _engine.TranslateScreenChatAsync(_settings, pane.JpegBase64, ct);
             if (ct.IsCancellationRequested || _lastExternalWindow.Hwnd != win.Hwnd) return;
             if (Win32Interop.GetForegroundWindow() != win.Hwnd)
             {
@@ -586,14 +589,29 @@ public partial class App : Application
                 return;
             }
 
-            BubbleSnapper.SnapItemsToBands(
-                res.Items,
-                pane.Bands,
-                pane.Width,
-                pane.Height,
-                pane.CanvasR,
-                pane.CanvasG,
-                pane.CanvasB);
+            TranslationEngine.ApplyRecentHistoryMatches(res.Items, _settings.RecentHistory);
+            if (useIndexed)
+            {
+                BubbleSnapper.ApplyIndexedBands(
+                    res.Items,
+                    pane.Bands,
+                    pane.Width,
+                    pane.Height,
+                    pane.CanvasR,
+                    pane.CanvasG,
+                    pane.CanvasB);
+            }
+            else
+            {
+                BubbleSnapper.SnapItemsToBands(
+                    res.Items,
+                    pane.Bands,
+                    pane.Width,
+                    pane.Height,
+                    pane.CanvasR,
+                    pane.CanvasG,
+                    pane.CanvasB);
+            }
 
             _chatDetector.RecordOverlay(win.ProcessName, pane.HeaderHash, pane.ContentHash, res,
                 pane.CropScreenRect, detailHash: pane.DetailHash);

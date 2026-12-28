@@ -48,13 +48,26 @@ public static class ClipboardBridge
         if (selectAll)
         {
             SendCtrlCombo(Win32Interop.VK_A);
-            await Task.Delay(30);
+            await Task.Delay(40);
         }
 
         SendCtrlCombo(Win32Interop.VK_C);
 
         bool changed = await WaitForClipboardChangeAsync(seqBefore, 320);
         string copied = changed ? (SafeGetClipboardText() ?? string.Empty) : string.Empty;
+
+        if (selectAll && string.IsNullOrEmpty(copied))
+        {
+            // Retry once in case UniKey/EVKey or the target chat app delayed focus/selection
+            await Task.Delay(45);
+            SafeSetClipboardText(string.Empty);
+            seqBefore = Win32Interop.GetClipboardSequenceNumber();
+            SendCtrlCombo(Win32Interop.VK_A);
+            await Task.Delay(45);
+            SendCtrlCombo(Win32Interop.VK_C);
+            changed = await WaitForClipboardChangeAsync(seqBefore, 280);
+            copied = changed ? (SafeGetClipboardText() ?? string.Empty) : string.Empty;
+        }
 
         if (string.IsNullOrEmpty(copied) && !string.IsNullOrEmpty(previousClip))
         {

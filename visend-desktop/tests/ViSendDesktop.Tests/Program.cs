@@ -86,6 +86,22 @@ internal static class Program
                             warning = ""
                         });
                     }
+                    if (body.Contains("yellow numbered box"))
+                    {
+                        return GroqJson(new
+                        {
+                            lang = "en",
+                            chatName = "Elsie",
+                            lastIncoming = "in the afternoon?",
+                            items = new[]
+                            {
+                                new { id = 0, orig = "in the afternoon?", vi = "Buổi chiều nhé?", isButton = false },
+                                new { id = 1, orig = "ok honey", vi = "ok honey", isButton = false },
+                                new { id = 1, orig = "duplicate", vi = "Bị trùng", isButton = false },
+                                new { id = 99, orig = "out of range", vi = "Ngoài vùng", isButton = false }
+                            }
+                        });
+                    }
                     if (body.Contains("every foreign chat message bubble"))
                     {
                         return GroqJson(new
@@ -128,6 +144,16 @@ internal static class Program
 
                 if (sys.Contains("Translate every chat message or button"))
                 {
+                    if (body.Contains("ok honey"))
+                    {
+                        return GroqJson(new
+                        {
+                            translations = new[]
+                            {
+                                new { id = 0, vi = "Được rồi anh yêu" }
+                            }
+                        });
+                    }
                     return GroqJson(new
                     {
                         translations = new[]
@@ -204,7 +230,21 @@ internal static class Program
                 {
                     if (Mode == "broken_vision")
                         return JsonResp(HttpStatusCode.OK, """{"candidates":[{"content":{"parts":[{"text":"{broken"}]}}]}""");
-                    var gemPayload = body.Contains("every foreign chat message bubble")
+                    var gemPayload = body.Contains("yellow numbered box")
+                        ? JsonSerializer.Serialize(new
+                        {
+                            lang = "en",
+                            chatName = "Elsie",
+                            lastIncoming = "in the afternoon?",
+                            items = new[]
+                            {
+                                new { id = 0, orig = "in the afternoon?", vi = "Buổi chiều nhé?", isButton = false },
+                                new { id = 1, orig = "ok honey", vi = "ok honey", isButton = false },
+                                new { id = 1, orig = "duplicate id", vi = "Trùng lặp", isButton = false },
+                                new { id = 50, orig = "invalid id", vi = "Không hợp lệ", isButton = false }
+                            }
+                        })
+                        : body.Contains("every foreign chat message bubble")
                         ? JsonSerializer.Serialize(new
                         {
                             lang = "zh-CN",
@@ -647,6 +687,71 @@ internal static class Program
                "Header + width + hover jitter must hit overlay cache");
         Assert(!chatCache.TryGetOverlay("Telegram", hA, hA, ovRect, out _, nowMs: 2000, detailHash: structNewMsg),
                "Real new text structure must miss overlay cache");
+        Console.WriteLine("   OK");
+
+        Console.WriteLine("10. Testing Set-of-Mark indexing, short bubbles, ApplyIndexedBands & RecentHistory match...");
+        // Wide 900x300 pane: narrow 60px right-side blue bubble ("ok honey") must still be detected
+        int ww = 900, wh = 300, wStride = ww * 3;
+        var wideBuf = new byte[wh * wStride];
+        void FillW(byte[] buf, int x0, int y0, int x1, int y1, byte r, byte g, byte b)
+        {
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    int i = y * wStride + x * 3;
+                    buf[i] = b; buf[i + 1] = g; buf[i + 2] = r;
+                }
+        }
+        FillW(wideBuf, 0, 0, ww - 1, wh - 1, 14, 22, 33);    // #0E1621 canvas
+        FillW(wideBuf, 20, 90, 260, 128, 25, 38, 51);        // Left incoming grey bubble (id 0)
+        FillW(wideBuf, 810, 170, 870, 206, 43, 82, 120);     // Right outgoing blue 60px short bubble (id 1)
+
+        var wideDet = BubbleSnapper.DetectBands(wideBuf, ww, wh, wStride, headerSkipY: 40);
+        Assert(wideDet.Bands.Count == 2, $"Wide pane expected 2 bands (incl. 60px short bubble), got {wideDet.Bands.Count}");
+        Assert(wideDet.Bands[1].X0 >= 805 && wideDet.Bands[1].FillB == 120, "Short blue outgoing band bounds & fill");
+
+        // BuildSetOfMarkJpegBase64 produces valid JPEG bytes (SOI FF D8 FF)
+        using (var somBmp = new System.Drawing.Bitmap(ww, wh, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+        {
+            var somB64 = ScreenChatCapture.BuildSetOfMarkJpegBase64(somBmp, wideDet.Bands);
+            var somBytes = Convert.FromBase64String(somB64);
+            Assert(somBytes.Length > 500 && somBytes[0] == 0xFF && somBytes[1] == 0xD8 && somBytes[2] == 0xFF,
+                "BuildSetOfMarkJpegBase64 outputs valid JPEG");
+        }
+
+        // TranslateScreenChatIndexedAsync parses id 0 & 1, drops duplicates & out-of-range, rescues lazy non-Vi "vi"
+        handler.Mode = "ok";
+        var idxRes = await engine.TranslateScreenChatIndexedAsync(sGemVis, "AAAA", wideDet.Bands.Count);
+        Assert(idxRes.Ok && idxRes.Items.Count == 2, $"Expected 2 unique valid indexed items, got {idxRes.Items.Count}");
+        Assert(idxRes.Items[0].BandIndex == 0 && idxRes.Items[0].TranslatedVi == "Buổi chiều nhé?", "Indexed incoming item 0");
+        Assert(idxRes.Items[1].BandIndex == 1 && idxRes.Items[1].TranslatedVi == "Được rồi anh yêu",
+            $"Indexed outgoing item 1 rescued from raw EN, got '{idxRes.Items[1].TranslatedVi}'");
+
+        // ApplyIndexedBands maps 1:1 to exact detected band geometry & fill color
+        BubbleSnapper.ApplyIndexedBands(idxRes.Items, wideDet.Bands, ww, wh, wideDet.CanvasR, wideDet.CanvasG, wideDet.CanvasB);
+        Assert(idxRes.Items[0].PxX == wideDet.Bands[0].X0 && idxRes.Items[0].FillR == 25, "Indexed band 0 exact map");
+        Assert(idxRes.Items[1].PxX == wideDet.Bands[1].X0 && idxRes.Items[1].FillB == 120, "Indexed band 1 blue outgoing exact map");
+
+        // ApplyRecentHistoryMatches restores exact user Vietnamese wording for matching sent message (ignoring timestamp)
+        var histItems = new List<OverlayBubbleItem>
+        {
+            new() { OriginalText = "in the afternoon?", TranslatedVi = "Buổi chiều nhé?" },
+            new() { OriginalText = "Okay, my love! Please send me your new address and phone number. 12:08 PM", TranslatedVi = "Được thôi em yêu!" }
+        };
+        var history = new List<HistoryItem>
+        {
+            new()
+            {
+                Vi = "Dạ ok anh yêu của em nè, anh gửi em địa chỉ mới với số điện thoại nha!",
+                Foreign = "Okay, my love! Please send me your new address and phone number.",
+                TargetCode = "en",
+                Timestamp = 100
+            }
+        };
+        TranslationEngine.ApplyRecentHistoryMatches(histItems, history);
+        Assert(histItems[0].TranslatedVi == "Buổi chiều nhé?", "Non-matching partner line untouched");
+        Assert(histItems[1].TranslatedVi == "Dạ ok anh yêu của em nè, anh gửi em địa chỉ mới với số điện thoại nha!",
+            "Matching outgoing bubble restored exact user Vietnamese");
         Console.WriteLine("   OK");
 
         Console.WriteLine("\nALL VISEND DESKTOP TESTS PASSED!");

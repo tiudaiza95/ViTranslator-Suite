@@ -131,20 +131,22 @@ public static class BubbleSnapper
         }
 
         // 4. Extract contiguous horizontal bands representing message bubbles / buttons
+        double minStartDensity = Math.Min(0.12, Math.Max(0.055, 48.0 / scanW));
+        double minContinueDensity = Math.Min(0.08, minStartDensity * 0.68);
         int maxBandHeight = Math.Max(120, (int)(height * 0.48));
         bool inBand = false;
         int bandY0 = 0;
         for (int y = yStart; y < height; y++)
         {
             bool atEnd = y == height - 1;
-            if (rowDensity[y] >= 0.12 && !inBand)
+            if (rowDensity[y] >= minStartDensity && !inBand)
             {
                 bandY0 = y;
                 inBand = true;
             }
-            else if (inBand && (rowDensity[y] < 0.08 || atEnd))
+            else if (inBand && (rowDensity[y] < minContinueDensity || atEnd))
             {
-                int bandY1 = rowDensity[y] < 0.08 ? y : height - 1;
+                int bandY1 = rowDensity[y] < minContinueDensity ? y : height - 1;
                 inBand = false;
 
                 int bandH = bandY1 - bandY0;
@@ -259,6 +261,56 @@ public static class BubbleSnapper
             }
         }
 
+        ResolveVerticalOverlaps(aiItems, cropHeight);
+    }
+
+    public static void ApplyIndexedBands(
+        List<OverlayBubbleItem> items,
+        List<DetectedBubbleBand> bands,
+        int cropWidth,
+        int cropHeight,
+        byte canvasR,
+        byte canvasG,
+        byte canvasB)
+    {
+        if (items == null || items.Count == 0 || cropWidth < 24 || cropHeight < 8) return;
+
+        var usedBands = new HashSet<int>();
+        var unindexed = new List<OverlayBubbleItem>();
+
+        foreach (var item in items)
+        {
+            if (item.BandIndex >= 0 && item.BandIndex < bands.Count && usedBands.Add(item.BandIndex))
+            {
+                var matched = bands[item.BandIndex];
+                item.PxX = Math.Clamp(matched.X0, 0, Math.Max(0, cropWidth - 1));
+                item.PxY = Math.Clamp(matched.Y0, 0, Math.Max(0, cropHeight - 1));
+                item.PxWidth = Math.Min(cropWidth - item.PxX, Math.Max(42, matched.Width));
+                item.PxHeight = Math.Min(cropHeight - item.PxY, Math.Max(20, matched.Height));
+                item.FillR = matched.FillR;
+                item.FillG = matched.FillG;
+                item.FillB = matched.FillB;
+                item.UseLightText = matched.IsLightText;
+            }
+            else
+            {
+                unindexed.Add(item);
+            }
+        }
+
+        if (unindexed.Count > 0)
+        {
+            var remainingBands = bands
+                .Where((_, idx) => !usedBands.Contains(idx))
+                .ToList();
+            SnapItemsToBands(unindexed, remainingBands, cropWidth, cropHeight, canvasR, canvasG, canvasB);
+        }
+
+        ResolveVerticalOverlaps(items, cropHeight);
+    }
+
+    private static void ResolveVerticalOverlaps(List<OverlayBubbleItem> aiItems, int cropHeight)
+    {
         // Prevent minor vertical overlap between consecutive snapped items
         var ordered = aiItems.OrderBy(i => i.PxY).ToList();
         for (int i = 1; i < ordered.Count; i++)

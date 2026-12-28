@@ -6,7 +6,7 @@ Bộ công cụ dịch & giao tiếp đa ngôn ngữ hai chiều bằng AI (**Gr
 
 | Dự án | Môi trường | Phiên bản | Điểm nổi bật |
 | --- | --- | --- | --- |
-| [`visend-desktop/`](./visend-desktop) | **Windows App** (C# WPF, .NET 8) | `v1.2.3` | **`👁 Dịch đè trực tiếp`** (`Ctrl+Alt+T`, chống nhấp nháy bằng `SetWindowRgn` + `WDA_EXCLUDEFROMCAPTURE`, click xuyên qua 100%, tự khớp màu nền & viền bong bóng chat trên Telegram Desktop Qt6, Discord, WhatsApp...), tự nhận diện ngôn ngữ từng đoạn chat, **`⚡ Việt→Gửi`**, **`✍️ Soạn & Dịch`**, **`💡 Giải thích lóng`**, kèm icon riêng & shortcut Desktop. |
+| [`visend-desktop/`](./visend-desktop) | **Windows App** (C# WPF, .NET 8) | `v1.2.4` | **`👁 Dịch đè trực tiếp`** (`Ctrl+Alt+T`, **Set-of-Mark** đánh số bong bóng giúp phủ 100% cả tin đến & tin gửi đi, khớp lịch sử gốc, chống nhấp nháy bằng `SetWindowRgn` + `WDA_EXCLUDEFROMCAPTURE`, click xuyên qua 100%), tự nhận diện ngôn ngữ từng đoạn chat, **`⚡ Việt→Gửi`** (bảo vệ Auto-Enter), **`✍️ Soạn & Dịch`**, **`💡 Giải thích lóng`**, kèm icon riêng & shortcut Desktop. |
 | [`x-vi-translator/`](./x-vi-translator) | **Chrome / Edge Extension** | `v3.1.0` | Dịch tự động DM, **XChat (Shadow DOM)**, Tweet/Reply/Quote + **`⚡ Việt→Gửi`** & **`✍️ Soạn & Dịch`** giao diện tối giản. |
 | [`telegram-vi-translator/`](./telegram-vi-translator) | **Chrome / Edge Extension** | `v3.1.0` | Hỗ trợ cả Telegram Web A (`/a/`) & Web K (`/k/`), nhóm, topic, nút Bot, lệnh `/command` + **`⚡ Việt→Gửi`** & **`✍️ Soạn & Dịch`**. |
 

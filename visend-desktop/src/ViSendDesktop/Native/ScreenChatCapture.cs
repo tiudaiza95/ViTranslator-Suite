@@ -22,6 +22,7 @@ public sealed class CapturedChatPane
     public ulong ContentHash { get; set; }
     public ulong DetailHash { get; set; }
     public string JpegBase64 { get; set; } = string.Empty;
+    public string AnnotatedJpegBase64 { get; set; } = string.Empty;
     public List<DetectedBubbleBand> Bands { get; set; } = new();
     public byte CanvasR { get; set; } = 15;
     public byte CanvasG { get; set; } = 23;
@@ -275,6 +276,9 @@ public static class ScreenChatCapture
             }
 
             string jpegB64 = EncodeScaledJpegBase64(raw, maxDim, jpegQuality);
+            string annotatedJpegB64 = detection.Bands.Count > 0
+                ? BuildSetOfMarkJpegBase64(raw, detection.Bands, maxDim, jpegQuality)
+                : string.Empty;
             return new CapturedChatPane
             {
                 CropScreenRect = cropRect,
@@ -284,6 +288,7 @@ public static class ScreenChatCapture
                 ContentHash = contentHash,
                 DetailHash = ComputeTextDetail(raw, hdrH),
                 JpegBase64 = jpegB64,
+                AnnotatedJpegBase64 = annotatedJpegB64,
                 Bands = detection.Bands,
                 CanvasR = detection.CanvasR,
                 CanvasG = detection.CanvasG,
@@ -313,6 +318,67 @@ public static class ScreenChatCapture
         {
             return null;
         }
+    }
+
+    public static string BuildSetOfMarkJpegBase64(
+        Drawing.Bitmap raw,
+        List<DetectedBubbleBand> bands,
+        int maxDim = 1200,
+        long jpegQuality = 86L)
+    {
+        using var annotated = new Drawing.Bitmap(raw.Width, raw.Height, Imaging.PixelFormat.Format24bppRgb);
+        using (var g = Drawing.Graphics.FromImage(annotated))
+        {
+            g.DrawImageUnscaled(raw, 0, 0);
+            g.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+
+            var yellow = Drawing.Color.FromArgb(255, 250, 204, 21);
+            using var pen = new Drawing.Pen(yellow, 2f);
+            using var bgBrush = new Drawing.SolidBrush(yellow);
+            using var fgBrush = new Drawing.SolidBrush(Drawing.Color.Black);
+            using var font = new Drawing.Font("Segoe UI", 11f, Drawing.FontStyle.Bold, Drawing.GraphicsUnit.Pixel);
+            using var sf = new Drawing.StringFormat
+            {
+                Alignment = Drawing.StringAlignment.Center,
+                LineAlignment = Drawing.StringAlignment.Center
+            };
+
+            for (int i = 0; i < bands.Count; i++)
+            {
+                var b = bands[i];
+                int rx = Math.Clamp(b.X0, 0, Math.Max(0, annotated.Width - 2));
+                int ry = Math.Clamp(b.Y0, 0, Math.Max(0, annotated.Height - 2));
+                int rw = Math.Clamp(b.X1 - rx, 1, Math.Max(1, annotated.Width - rx - 1));
+                int rh = Math.Clamp(b.Y1 - ry, 1, Math.Max(1, annotated.Height - ry - 1));
+                g.DrawRectangle(pen, rx, ry, rw, rh);
+
+                string label = i.ToString();
+                var sz = g.MeasureString(label, font);
+                int tagW = Math.Max(18, (int)Math.Ceiling(sz.Width) + 4);
+                int tagH = Math.Max(16, (int)Math.Ceiling(sz.Height));
+
+                int tagX;
+                if (rx >= tagW + 3)
+                {
+                    tagX = rx - tagW - 2;
+                }
+                else if (rx + rw + tagW + 3 <= annotated.Width)
+                {
+                    tagX = rx + rw + 2;
+                }
+                else
+                {
+                    tagX = Math.Max(0, rx + 1);
+                }
+                int tagY = Math.Clamp(ry, 0, Math.Max(0, annotated.Height - tagH));
+
+                var badgeRect = new Drawing.RectangleF(tagX, tagY, tagW, tagH);
+                g.FillRectangle(bgBrush, badgeRect);
+                g.DrawString(label, font, fgBrush, badgeRect, sf);
+            }
+        }
+        return EncodeScaledJpegBase64(annotated, maxDim, jpegQuality);
     }
 
     private static string EncodeScaledJpegBase64(Drawing.Bitmap raw, int maxDim, long jpegQuality)

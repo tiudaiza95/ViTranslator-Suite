@@ -190,9 +190,9 @@ public sealed class SettingsStore
             TargetCode = targetCode,
             Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
         });
-        if (settings.RecentHistory.Count > 15)
+        if (settings.RecentHistory.Count > 30)
         {
-            settings.RecentHistory.RemoveRange(15, settings.RecentHistory.Count - 15);
+            settings.RecentHistory.RemoveRange(30, settings.RecentHistory.Count - 30);
         }
     }
 

@@ -1,6 +1,8 @@
-# ViSend Desktop v1.2.3
+# ViSend Desktop v1.2.4
 
 ## Dịch đè trong Telegram Desktop
+- **Đánh số Set-of-Mark (`0..N-1`) chính xác 100% bong bóng chat**: ViSend khoanh khung & đánh số trực tiếp trên bản sao ảnh chụp vùng chat trước khi gửi Vision AI để **không bỏ sót bong bóng xanh gửi đi của chính bạn**, khớp tọa độ pixel 1:1 theo `BandIndex` và tự ưu tiên hiển thị đúng câu tiếng Việt gốc từ lịch sử gửi gần đây (`RecentHistory`).
+- **Bảo vệ `⚡ Việt→Gửi` Auto-Enter**: Bỏ qua clipboard tiếng Việt khi đồng bộ ngôn ngữ thụ động để không ghi đè sai ngữ cảnh chat ngoại ngữ, tự thử lại `Ctrl+A` / `Ctrl+C` một lần khi bị trễ bộ gõ (UniKey/EVKey) và chỉ coi là chat tiếng Việt khi tin nhắn đối phương thực sự viết chủ yếu bằng tiếng Việt.
 - Lớp phủ **`👁 Dịch đè`** dùng cửa sổ **WinForms double-buffered + vùng cắt `SetWindowRgn` + `WDA_EXCLUDEFROMCAPTURE`**, loại bỏ hoàn toàn hiện tượng nhấp nháy giữa tin gốc và tin dịch trên Windows (hỗ trợ cả click xuyên chuột 100%).
 - Mở cuộc trò chuyện cần dịch và để cửa sổ ở phía trước. Kiểm tra nút **Dịch đè: ON**. Nếu đang tắt, bấm **Ctrl + Alt + T** một lần.
 - Nếu tin nhắn vừa sửa vẫn còn hiện bản dịch cũ, chọn **⋯ → Dịch lại màn hình chat ngay**. Lệnh này xóa bản dịch tạm trong bộ nhớ và chụp lại vùng chat.
